@@ -52,9 +52,10 @@ health_cmd: curl -fsS http://localhost:80/q/health/ready || exit 1
 # the kernel could forward onward. The forwarding guard is skipped for an edge without wireguard
 # (ForwardingGuardHealthCheck), so this container's inherited ip_forward=1 does not keep it unready.
 
-# `shared:qits-edge-letsencrypt` is the PUBLIC edge's certificate volume, read-only, as on the private
-# edge: this edge orders nothing and serves the certificate the public edge renews, which Quarkus' TLS
-# registry reloads. The deployer refuses it mounted read-write. No `private:` volume: no WireGuard key.
+# `shared:qits-edge-letsencrypt` is the PUBLIC edge's certificate volume, READ-ONLY: this edge is never
+# a writer (qits-2784; PrivateVariantConfigSource turns its ACME and host records off) and serves the
+# certificate whichever edge renews — the public edge, or the private edge once qits-egress is private
+# — which Quarkus' TLS registry reloads. No `private:` volume: no WireGuard key.
 volumes: shared:qits-edge-letsencrypt:/work/.letsencrypt:ro
 
 # THE PUBLIC EDGE'S TEN MINUTES, not the private edge's one (qits-2223). Start-first means the

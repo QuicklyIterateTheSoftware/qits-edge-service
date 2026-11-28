@@ -83,11 +83,21 @@ import org.jboss.logging.Logger;
  * other unlabelled record are never touched; one INFO per boot names the remaining root wildcards
  * as no longer needed, and the owner decides.
  *
- * <p><b>Who writes.</b> The PUBLIC edge, independent of whether ACME is enabled, through the same
- * base URL and bearer its DNS-01 orders use ({@link HetznerAccess}): the qits-egress gateway with
- * the edge's own qits token, or — the seed edge only — api.hetzner.cloud with the Hetzner token
- * (qits-2617). The private edge projects nothing, so it is inactive by construction, said once at
- * INFO.
+ * <p><b>Who writes</b> (qits-2784). The edge on whose network qits-egress' alias resolves ({@link
+ * HetznerAccess#writer()}), independent of whether ACME is enabled, through the same base URL and
+ * bearer its DNS-01 orders use ({@link HetznerAccess}): qits-egress by its workload certificate or
+ * its qits token, or — the seed edge only — api.hetzner.cloud with the Hetzner token (qits-2617).
+ * While egress is public that is the public edge; once egress is private (qits-2745) it is {@code
+ * qits-edge-private}, and the hand-over happens by itself. The other is dormant, said once at INFO.
+ * The overlay edge never writes ({@code qits.edge.dns.records.enabled=false}).
+ *
+ * <p><b>Both writers make the same plan.</b> A short overlap during egress' start-first swap writes
+ * the same RRSets from both edges, which is idempotent, and neither deletes the other's. So the
+ * private edge reads the PUBLIC route table, not its own: fetched on every pass from {@code GET
+ * ${qits.edge.routes.url}/deployments/api/edge-routes/public} ({@link PublicTable#fetched}). A
+ * fetch that fails, or answers a table this edge refuses, makes the pass non-authoritative — a seed
+ * pass, which writes and never deletes — so a failed fetch can never become an empty plan that
+ * deletes every CNAME, {@code registry.qits} included.
  *
  * <p><b>Nothing is deleted before a route table is loaded and the project projection is
  * authoritative.</b> A public edge that never received a table routes {@link PlatformApps} and
@@ -174,6 +184,91 @@ public class HostRecords {
 
     /** {@code qits.edge.dns.node-address} as stated, unparsed; empty when none is. */
     List<String> nodeAddress();
+
+    /** {@code qits.edge.dns.records.enabled}: off, this edge never writes (qits-2784). */
+    default boolean recordsEnabled() {
+      return true;
+    }
+
+    /** The writer gate, {@link HetznerAccess#writer()}: asked before any Hetzner call. */
+    default boolean writer() {
+      return true;
+    }
+
+    /** Called once at the start of every writing pass: the private edge fetches its table here. */
+    default void refresh() {}
+  }
+
+  /**
+   * The public route table one pass plans from (qits-2784): the served one on the public edge, the
+   * one fetched this pass on the private edge. Empty while none is known — no table yet, or a fetch
+   * that failed — which makes the pass a seed pass.
+   */
+  interface PublicTable {
+
+    void refresh();
+
+    Optional<EdgeRoutes> routes();
+
+    /** The public edge's own served table. */
+    static PublicTable served(EdgeRoutes routes) {
+      return new PublicTable() {
+        @Override
+        public void refresh() {}
+
+        @Override
+        public Optional<EdgeRoutes> routes() {
+          return routes.tableLoaded() ? Optional.of(routes) : Optional.empty();
+        }
+      };
+    }
+
+    /**
+     * The private edge's: {@code fetch} on every {@link #refresh}, refused by {@code problem} (null
+     * when it finds nothing wrong), and forgotten on any failure — never the last good one, because
+     * a stale table could miss a host and the pass would delete its record.
+     */
+    static PublicTable fetched(
+        java.util.concurrent.Callable<io.vertx.core.json.JsonObject> fetch,
+        Function<io.vertx.core.json.JsonObject, String> problem) {
+      return new PublicTable() {
+        private volatile EdgeRoutes current;
+        private volatile String failing;
+
+        @Override
+        public void refresh() {
+          String failure;
+          try {
+            io.vertx.core.json.JsonObject table = fetch.call();
+            failure = problem.apply(table);
+            if (failure == null) {
+              current = EdgeRoutes.detached(table);
+            }
+          } catch (Exception e) {
+            failure =
+                e.getClass().getSimpleName()
+                    + (e.getMessage() == null ? "" : ": " + e.getMessage());
+          }
+          if (failure != null) {
+            current = null;
+            if (!failure.equals(failing)) {
+              LOG.warnf(
+                  "host records: the public route table could not be fetched (%s); this pass writes"
+                      + " what code knows and deletes nothing",
+                  failure);
+            }
+          } else if (failing != null) {
+            LOG.info("host records: the public route table is fetched again");
+          }
+          failing = failure;
+        }
+
+        @Override
+        public Optional<EdgeRoutes> routes() {
+          return Optional.ofNullable(current);
+        }
+      };
+    }
   }
 
   /**
@@ -242,69 +337,124 @@ public class HostRecords {
       EdgeRoutes routes,
       EdgeProjects projects,
       ProjectSansBootstrap projectSans,
-      PrivateEdgeAddressProjection addresses) {
+      PrivateEdgeAddressProjection addresses,
+      RouteTableFetch fetch) {
     this(
-        new Estate() {
-          @Override
-          public ExposureClass exposure() {
-            return config.exposure();
-          }
-
-          @Override
-          public HetznerBearer bearer() throws Exception {
-            return hetzner.bearer();
-          }
-
-          @Override
-          public String domain() {
-            return EdgeRouter.domain(config.domain());
-          }
-
-          @Override
-          public List<String> environments() {
-            return config.environments();
-          }
-
-          @Override
-          public String defaultEnvironment() {
-            return config.defaultEnvironment();
-          }
-
-          @Override
-          public Map<String, Boolean> projects() {
-            return projects.projects();
-          }
-
-          @Override
-          public Collection<String> publicHosts(String environment) {
-            return HostRecords.publicHosts(
-                routes.applicationHosts(environment).values().stream()
-                    .map(EdgeRoutes.ServiceHost::host)
-                    .toList());
-          }
-
-          @Override
-          public Map<String, EdgeRoutes.Withdrawn> withdrawn(String environment) {
-            return routes.withdrawnHosts(environment);
-          }
-
-          @Override
-          public boolean authoritative() {
-            return routes.tableLoaded() && projectSans.authoritative();
-          }
-
-          @Override
-          public Optional<String> tunnelAddress() {
-            return addresses.newest();
-          }
-
-          @Override
-          public List<String> nodeAddress() {
-            return config.dns().nodeAddress().orElse(List.of());
-          }
-        },
+        estate(
+            config,
+            hetzner::bearer,
+            hetzner::writer,
+            // The private edge plans from the PUBLIC table, fetched each pass (qits-2784); every
+            // other edge from the table it serves.
+            config.exposure() == ExposureClass.PRIVATE
+                ? PublicTable.fetched(
+                    fetch::fetchPublic,
+                    table ->
+                        RouteTables.problem(
+                            table,
+                            RouteTables.PUBLIC,
+                            config.environments(),
+                            ExposureClass.PUBLIC,
+                            config.apps()))
+                : PublicTable.served(routes),
+            projects::projects,
+            projectSans::authoritative,
+            addresses::newest),
         (bearer, zone) -> new HetznerAddressRecords(hetzner.route(bearer), zone),
         DEBOUNCE);
+  }
+
+  /**
+   * The estate a live edge reads, from its parts — one function for both writers, so the public and
+   * the private edge cannot plan differently for the same table (qits-2784).
+   */
+  static Estate estate(
+      EdgeConfig config,
+      java.util.concurrent.Callable<HetznerBearer> bearer,
+      java.util.function.BooleanSupplier writer,
+      PublicTable table,
+      java.util.function.Supplier<Map<String, Boolean>> projects,
+      java.util.function.BooleanSupplier projectsAuthoritative,
+      java.util.function.Supplier<Optional<String>> tunnel) {
+    return new Estate() {
+      @Override
+      public ExposureClass exposure() {
+        return config.exposure();
+      }
+
+      @Override
+      public HetznerBearer bearer() throws Exception {
+        return bearer.call();
+      }
+
+      @Override
+      public String domain() {
+        return EdgeRouter.domain(config.domain());
+      }
+
+      @Override
+      public List<String> environments() {
+        return config.environments();
+      }
+
+      @Override
+      public String defaultEnvironment() {
+        return config.defaultEnvironment();
+      }
+
+      @Override
+      public Map<String, Boolean> projects() {
+        return projects.get();
+      }
+
+      @Override
+      public Collection<String> publicHosts(String environment) {
+        return HostRecords.publicHosts(
+            table
+                .routes()
+                .map(
+                    routes ->
+                        routes.applicationHosts(environment).values().stream()
+                            .map(EdgeRoutes.ServiceHost::host)
+                            .toList())
+                .orElse(List.of()));
+      }
+
+      @Override
+      public Map<String, EdgeRoutes.Withdrawn> withdrawn(String environment) {
+        return table.routes().map(routes -> routes.withdrawnHosts(environment)).orElse(Map.of());
+      }
+
+      @Override
+      public boolean authoritative() {
+        return table.routes().isPresent() && projectsAuthoritative.getAsBoolean();
+      }
+
+      @Override
+      public Optional<String> tunnelAddress() {
+        return tunnel.get();
+      }
+
+      @Override
+      public List<String> nodeAddress() {
+        return config.dns().nodeAddress().orElse(List.of());
+      }
+
+      @Override
+      public boolean recordsEnabled() {
+        return config.dns().records().enabled();
+      }
+
+      @Override
+      public boolean writer() {
+        return writer.getAsBoolean();
+      }
+
+      @Override
+      public void refresh() {
+        table.refresh();
+      }
+    };
   }
 
   /** For a suite: the estate, the zone client per (bearer, zone), and the debounce window. */
@@ -383,12 +533,21 @@ public class HostRecords {
 
   /** One pass: decide whether to act at all, then converge the owned RRSets on the plan. */
   void reconcile() throws Exception {
-    if (estate.exposure() != ExposureClass.PUBLIC) {
+    if (!estate.recordsEnabled()) {
       note(
           "edge",
-          "host records are inactive: this is the "
+          "host records are off on this "
               + estate.exposure().name().toLowerCase(Locale.ROOT)
-              + " edge, and only the public edge writes them");
+              + " edge (qits.edge.dns.records.enabled=false)");
+      return;
+    }
+    if (!estate.writer()) {
+      // Not one Hetzner call (qits-2784): the edge that reaches qits-egress writes, this one waits.
+      note(
+          "edge",
+          "host records are dormant on this "
+              + estate.exposure().name().toLowerCase(Locale.ROOT)
+              + " edge: qits-egress does not resolve on its network, so the other edge writes them");
       return;
     }
     String domain = estate.domain();
@@ -397,6 +556,7 @@ public class HostRecords {
       return;
     }
     notes.remove("edge");
+    estate.refresh();
     if (!estate.authoritative()) {
       seed(estate.bearer(), domain);
       return;

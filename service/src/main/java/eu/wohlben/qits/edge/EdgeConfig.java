@@ -116,6 +116,21 @@ public interface EdgeConfig {
      * private records keep working without it.
      */
     Optional<List<String>> nodeAddress();
+
+    /** {@code qits.edge.dns.records.*}: whether this edge may write host records at all. */
+    Records records();
+
+    interface Records {
+
+      /**
+       * Off, this edge never writes host records, whoever can reach qits-egress (qits-2784): the
+       * overlay edge, which is never a writer, and an operator's kill switch on the public edge
+       * ({@code QITS_EDGE_DNS_RECORDS_ENABLED=false}). On, the default, {@link
+       * HetznerAccess#writer()} decides.
+       */
+      @WithDefault("true")
+      boolean enabled();
+    }
   }
 
   /** The private edge's per-request line — see {@link eu.wohlben.qits.edge.PeerLog}. */

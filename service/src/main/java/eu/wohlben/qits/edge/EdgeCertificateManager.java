@@ -208,6 +208,11 @@ public class EdgeCertificateManager {
       throw new IllegalStateException(
           "ACME is on but this deployment states no domain: set QITS_DOMAIN.");
     }
+    // The writer gate (qits-2784): only the edge on whose network qits-egress' alias resolves
+    // orders. The other serves the shared volume, which this one's renewal lands on.
+    if (!hetzner.writer()) {
+      return;
+    }
     // Decided per pass: an empty token file refuses here, before anything is ordered. No token is
     // not a refusal — the DNS-01 calls then go through qits-egress with the edge's own bearer.
     HetznerBearer bearer = hetzner.bearer();
@@ -247,6 +252,85 @@ public class EdgeCertificateManager {
           edge.environments().size());
     }
     PemCertificateStore store = new PemCertificateStore(acme.directory());
+    if (!due(store, desired, true)) {
+      return;
+    }
+    boolean ordered =
+        orderOnce(
+            lease,
+            ACME_LEASE,
+            // Read again under the lease: the other writing edge may have installed a certificate
+            // while this one waited, and then there is nothing left to order (qits-2784).
+            () -> due(store, desired, false),
+            () -> {
+              URI directory = acme.mode() == AcmeConfig.Mode.PRODUCTION ? PRODUCTION : STAGING;
+              String email = acme.email().map(String::strip).orElse("hostmaster@" + domain);
+              var issuer =
+                  new AcmeCertificateIssuer(
+                      new HetznerDnsChallengeProvider(hetzner.route(bearer), domain),
+                      new AuthoritativeDnsPropagation(),
+                      store);
+              issuer.issue(
+                  new CertificateRequest(
+                      directory,
+                      email,
+                      desired,
+                      acme.directory()
+                          .resolve("acme")
+                          .resolve(acme.mode().name().toLowerCase(Locale.ROOT)),
+                      acme.dnsTimeout()));
+              LOG.infof(
+                  "%s installed a new %s edge certificate for %d names on the shared volume",
+                  EDGE_NAME, acme.mode(), desired.size());
+            });
+    if (!ordered) {
+      LOG.debug("no certificate was ordered by this pass");
+    }
+  }
+
+  /** How long one order holds both leases: an order's DNS waits, with room. */
+  static final Duration ACME_LEASE = Duration.ofMinutes(30);
+
+  /** Which edge this is, as the deployer names it: logged beside every installed certificate. */
+  private static final String EDGE_NAME =
+      java.util.Optional.ofNullable(System.getenv("QITS_APPLICATION")).orElse("qits-edge");
+
+  /** One order's work, which may throw. */
+  interface Order {
+    void place() throws Exception;
+  }
+
+  /**
+   * Places {@code order} under {@code lease} if {@code stillDue} still says so once the lease is
+   * held (qits-2784). Two writing edges that both found the certificate due order once: the second
+   * waits for the lease, reads the renewal decision again, and finds the first one's certificate.
+   *
+   * @return whether the order was placed
+   */
+  static boolean orderOnce(
+      AcmeLease lease, Duration span, java.util.concurrent.Callable<Boolean> stillDue, Order order)
+      throws Exception {
+    if (!lease.acquire(span)) {
+      LOG.info("Another edge task owns certificate reconciliation");
+      return false;
+    }
+    try {
+      if (!stillDue.call()) {
+        LOG.info(
+            "The edge certificate became current while this edge waited for the lease; nothing is"
+                + " ordered");
+        return false;
+      }
+      order.place();
+      return true;
+    } finally {
+      lease.release();
+    }
+  }
+
+  /** Whether a certificate is to be ordered, read off the store now; {@code say} logs why not. */
+  private boolean due(PemCertificateStore store, Set<String> desired, boolean say)
+      throws Exception {
     var current = store.current();
     boolean staging =
         current
@@ -258,42 +342,21 @@ public class EdgeCertificateManager {
             .map(issuer -> !issuer.contains("STAGING") && issuer.contains("LET'S ENCRYPT"))
             .orElse(false);
     if (acme.mode() == AcmeConfig.Mode.STAGING && production) {
-      LOG.info("Keeping the production edge certificate while ACME mode is staging");
-      return;
+      if (say) {
+        LOG.info("Keeping the production edge certificate while ACME mode is staging");
+      }
+      return false;
     }
     boolean due =
         current.isEmpty()
             || !current.orElseThrow().dnsNames().containsAll(desired)
             || current.orElseThrow().expiresAt().isBefore(Instant.now().plus(acme.renewBefore()))
             || (acme.mode() == AcmeConfig.Mode.PRODUCTION && staging);
-    if (!due) {
+    if (!due && say) {
       LOG.infof(
           "Edge certificate is current: %s, %d names, expires %s",
           acme.mode(), desired.size(), current.orElseThrow().expiresAt());
-      return;
     }
-    if (!lease.acquire(Duration.ofMinutes(30))) {
-      LOG.info("Another edge task owns certificate reconciliation");
-      return;
-    }
-    try {
-      URI directory = acme.mode() == AcmeConfig.Mode.PRODUCTION ? PRODUCTION : STAGING;
-      String email = acme.email().map(String::strip).orElse("hostmaster@" + domain);
-      var issuer =
-          new AcmeCertificateIssuer(
-              new HetznerDnsChallengeProvider(hetzner.route(bearer), domain),
-              new AuthoritativeDnsPropagation(),
-              store);
-      issuer.issue(
-          new CertificateRequest(
-              directory,
-              email,
-              desired,
-              acme.directory().resolve("acme").resolve(acme.mode().name().toLowerCase(Locale.ROOT)),
-              acme.dnsTimeout()));
-      LOG.infof("Installed a new %s edge certificate for %d names", acme.mode(), desired.size());
-    } finally {
-      lease.release();
-    }
+    return due;
   }
 }

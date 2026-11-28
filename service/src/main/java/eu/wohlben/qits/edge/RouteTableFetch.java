@@ -37,6 +37,12 @@ public class RouteTableFetch {
 
   static final String PATH = "/deployments/api/edge-routes/private";
 
+  /**
+   * The PUBLIC edge's table (qits-2784), fetched by the private edge on every host-records pass so
+   * that it plans the public zone exactly as the public edge would — see {@link HostRecords}.
+   */
+  static final String PUBLIC_PATH = "/deployments/api/edge-routes/public";
+
   static final Duration FIRST_DELAY = Duration.ofSeconds(1);
 
   static final Duration MAX_DELAY = Duration.ofSeconds(30);
@@ -74,6 +80,48 @@ public class RouteTableFetch {
             MAX_DELAY);
     fetcher = started;
     thread = Thread.ofVirtual().name("edge-route-table-fetch").start(started);
+  }
+
+  /**
+   * The public table, fetched now, once, with the {@code qits} client's bearer (qits-2784): the
+   * private edge's host-records pass. Throws on anything but a {@code 200} with a JSON object, so
+   * the caller can never mistake a failure for an empty table.
+   */
+  JsonObject fetchPublic() throws Exception {
+    Optional<String> url = config.routes().url();
+    if (url.isEmpty() || url.get().isBlank()) {
+      throw new IllegalStateException("no qits.edge.routes.url to fetch the public table from");
+    }
+    URI uri = URI.create(url.get().replaceAll("/+$", "") + PUBLIC_PATH);
+    String bearer =
+        oidcClients.getClient("qits").getTokens().await().atMost(CALL_TIMEOUT).getAccessToken();
+    try (HttpClient client =
+        HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
+            .connectTimeout(CALL_TIMEOUT)
+            .build()) {
+      return fetchOnce(client, uri, bearer);
+    }
+  }
+
+  /** One GET of a table: the JSON object, or an exception naming what the door answered. */
+  static JsonObject fetchOnce(HttpClient client, URI uri, String bearer) throws Exception {
+    HttpRequest request =
+        HttpRequest.newBuilder(uri)
+            .timeout(CALL_TIMEOUT)
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer " + bearer)
+            .GET()
+            .build();
+    HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+    if (response.statusCode() != 200) {
+      throw new IllegalStateException(uri + " answered " + response.statusCode());
+    }
+    try {
+      return new JsonObject(response.body());
+    } catch (RuntimeException unreadable) {
+      throw new IllegalStateException(uri + " answered a body that is not a JSON object");
+    }
   }
 
   /**
