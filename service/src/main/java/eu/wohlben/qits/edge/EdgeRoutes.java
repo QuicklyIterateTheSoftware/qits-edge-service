@@ -214,6 +214,21 @@ public class EdgeRoutes {
     }
   }
 
+  /**
+   * A view of {@code table} as the PUBLIC edge serves it, withdrawals included, detached from this
+   * process's own served table — what the private edge plans the public zone's records from
+   * (qits-2784, {@link HostRecords.PublicTable#fetched}).
+   *
+   * @param table a table {@link RouteTables#problem} found nothing wrong with for the public edge
+   */
+  static EdgeRoutes detached(JsonObject table) {
+    EdgeRoutes routes = new EdgeRoutes();
+    routes.view = build(table, true);
+    routes.version = table.getLong("version", 0L);
+    routes.loaded = true;
+    return routes;
+  }
+
   /** The boot found no table stored: an empty view, ready only on the public edge. */
   void serveNothing() {
     synchronized (this) {

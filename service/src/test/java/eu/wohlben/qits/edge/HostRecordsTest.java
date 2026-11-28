@@ -105,6 +105,8 @@ class HostRecordsTest {
   static final class Estate implements HostRecords.Estate {
 
     ExposureClass exposure = ExposureClass.PUBLIC;
+    boolean writer = true;
+    boolean recordsEnabled = true;
     HetznerBearer bearer = () -> "not-a-real-token";
     Exception refusal;
     boolean authoritative = true;
@@ -182,6 +184,16 @@ class HostRecordsTest {
     @Override
     public List<String> nodeAddress() {
       return node;
+    }
+
+    @Override
+    public boolean writer() {
+      return writer;
+    }
+
+    @Override
+    public boolean recordsEnabled() {
+      return recordsEnabled;
     }
   }
 
@@ -286,8 +298,10 @@ class HostRecordsTest {
   }
 
   @Test
-  void thePrivateEdgeIsInactive() throws Exception {
-    estate.exposure = ExposureClass.PRIVATE;
+  void aDormantEdgeMakesNoHetznerCall() throws Exception {
+    // qits-2784: an edge on whose network qits-egress' alias does not resolve writes nothing and
+    // does not even read the zone — the other edge writes.
+    estate.writer = false;
     estate.node = List.of(NODE_IP);
     estate.withdraw("dev", "qits-stt", "stt", "public");
     zone.put("retired.qits", "A", 60, "private", TUNNEL);

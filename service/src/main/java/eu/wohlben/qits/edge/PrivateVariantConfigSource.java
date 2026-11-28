@@ -20,8 +20,16 @@ import org.eclipse.microprofile.config.spi.ConfigSource;
  * <p><b>Ordinal 275</b>: above {@code application.properties} (250), so it beats a {@code %prod}
  * line there too — SmallRye prefers an unprofiled value from a higher-ordinal source over a
  * profiled one from a lower — and below environment variables (300), so an operator can still
- * override any single value. {@code qits.edge.acme.enabled=false} is stated explicitly for that
- * reason: the private edge orders nothing, it serves the public edge's certificate read-only.
+ * override any single value.
+ *
+ * <p><b>The private edge may write</b> (qits-2784): it states no {@code qits.edge.acme.enabled}, so
+ * {@code application.properties}' {@code %prod} true and production mode apply, and its host
+ * records are on by default. Whether it actually writes DNS and orders certificates is the writer
+ * gate's, {@link HetznerAccess#writer()}: only while qits-egress' alias resolves on qits-private,
+ * which is after qits-2745. Its certificate lands on the shared {@code qits-edge-letsencrypt}
+ * volume, which it mounts read-write, under the volume's ACME lease ({@link AcmeLease}). The
+ * OVERLAY edge never writes: its map states {@code qits.edge.acme.enabled=false} and {@code
+ * qits.edge.dns.records.enabled=false}, and it mounts the volume read-only.
  *
  * <p><b>Read at runtime, every time.</b> Registered through {@code
  * META-INF/services/org.eclipse.microprofile.config.spi.ConfigSource}, which Quarkus discovers at
@@ -47,10 +55,11 @@ import org.eclipse.microprofile.config.spi.ConfigSource;
  * listener that admits the overlay alone ({@code 10.231.0.0/20}), and NO {@code
  * quarkus.shutdown.timeout}: start-first means the successor already serves while this task drains,
  * so the public edge's 9m30s from {@code application.properties} costs nothing and is kept. It adds
- * one: {@code qits.edge.dns.service-alias}, its own wire alias, which {@code TunnelDns} resolves to
- * the swarm VIP it answers routed names with, so a caller survives the task it asked being
- * replaced. The source is one class answering per variant rather than two, because the two maps
- * differ in four lines and must not drift apart in the other fourteen.
+ * {@code qits.edge.acme.enabled=false} and {@code qits.edge.dns.records.enabled=false}, because it
+ * is never a writer (qits-2784), and {@code qits.edge.dns.service-alias}, its own wire alias, which
+ * {@code TunnelDns} resolves to the swarm VIP it answers routed names with, so a caller survives
+ * the task it asked being replaced. The source is one class answering per variant rather than two,
+ * because the two maps differ in a handful of lines and must not drift apart in the others.
  */
 public class PrivateVariantConfigSource implements ConfigSource {
 
@@ -81,7 +90,6 @@ public class PrivateVariantConfigSource implements ConfigSource {
     values.put("qits.edge.dns.enabled", "true");
     values.put("qits.edge.dns.overlay-cidr", "10.231.0.0/20");
     values.put("qits.edge.listen.allowed-local-cidrs", "100.96.0.0/24,10.231.0.0/20");
-    values.put("qits.edge.acme.enabled", "false");
     // THE PUBLIC NAMES, not the internal wire aliases application.properties states for a main
     // deployment: this edge left qits-net (epic qits-2174, qits-2188), so dialling idp, qits-events
     // or qits-observability by their `<env>-qits-<app>:8080` alias would reach a network it is no
@@ -93,16 +101,18 @@ public class PrivateVariantConfigSource implements ConfigSource {
     values.put("qits.edge.idp.dial-url", "https://idp.qits.${QITS_DOMAIN}/idp");
     values.put("qits.events.url", "https://events.qits.${QITS_DOMAIN}");
     values.put("qits.observability.url", "https://observability.qits.${QITS_DOMAIN}");
-    // The deployer's door the private edge fetches its route table from at start (epic qits-2174):
-    // both are on qits-private, so the internal alias is the right address here. The public edge
-    // states no url and never fetches.
+    // The deployer's door the private edge fetches its route table from at start (epic qits-2174),
+    // and the PUBLIC table from on every host-records pass (qits-2784): both are on qits-private,
+    // so
+    // the internal alias is the right address here. The public edge states no url and never
+    // fetches.
     values.put("qits.edge.routes.url", "http://${QITS_ENVIRONMENT:dev}-qits-deployments:8080");
     values.put("quarkus.http.port", "80");
     values.put("quarkus.http.ssl-port", "443");
     // The public edge's own TLS settings, QUARKUS_TLS_KEY_STORE_PEM_ACME_CERT/_KEY and
     // QUARKUS_TLS_RELOAD_PERIOD: the default TLS configuration's PEM pair named `acme`, which the
-    // HTTP server uses because it names no tls-configuration-name. The files are the public edge's,
-    // on its letsencrypt volume mounted read-only; the reload follows its renewals.
+    // HTTP server uses because it names no tls-configuration-name. The files are on the shared
+    // letsencrypt volume, renewed by whichever edge writes (qits-2784); the reload follows either.
     values.put(
         "quarkus.tls.key-store.pem.acme.cert", "/work/.letsencrypt/current/lets-encrypt.crt");
     values.put("quarkus.tls.key-store.pem.acme.key", "/work/.letsencrypt/current/lets-encrypt.key");
@@ -121,6 +131,9 @@ public class PrivateVariantConfigSource implements ConfigSource {
     // The overlay alone: this task is on qits-private and on nothing else that routes a caller
     // here.
     overlay.put("qits.edge.listen.allowed-local-cidrs", "10.231.0.0/20");
+    // Never a writer (qits-2784): it mounts the letsencrypt volume read-only and holds no grant.
+    overlay.put("qits.edge.acme.enabled", "false");
+    overlay.put("qits.edge.dns.records.enabled", "false");
     // Start-first: application.properties' 9m30s drain stands, and deployments.overlay.yml's 10m
     // stop_grace_period covers it and the 10s linger, as the public edge's does.
     overlay.remove("quarkus.shutdown.timeout");

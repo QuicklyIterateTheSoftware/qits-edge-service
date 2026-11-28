@@ -7,11 +7,14 @@ import io.quarkus.oidc.client.OidcClients;
 import io.quarkus.oidc.client.Tokens;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLContext;
 import org.jboss.logging.Logger;
@@ -46,6 +49,14 @@ import org.jboss.logging.Logger;
  * they use the 8081 gateway with the bearer, so the edge's first ACME order never waits on the CA.
  * {@link #route} decides per request; one INFO line names the path whenever it changes.
  *
+ * <p><b>Which edge writes</b> (qits-2784): {@link #writer()}. Two edges may make these calls, the
+ * public edge on qits-net and {@code qits-edge-private} on qits-private, and each does only while
+ * qits-egress' alias — the host of {@link AcmeConfig#hetznerCertificateApiUrl()} — resolves on its
+ * own network. On swarm an alias resolves only on the service's own networks, so exactly the edge
+ * that can reach egress writes, and the hand-over happens by itself when egress moves (qits-2745).
+ * The seed edge's direct mode always writes. The overlay edge never asks: its records and ACME are
+ * off ({@link PrivateVariantConfigSource}).
+ *
  * <p>No token is therefore not a refusal. An EMPTY token file still is: a mounted secret that came
  * up empty is a broken deployment, and quietly falling to the gateway would hide it.
  *
@@ -71,6 +82,8 @@ public class HetznerAccess {
   private volatile java.net.http.HttpClient plain;
   private volatile java.net.http.HttpClient certified;
   private volatile String path;
+  private volatile Boolean wrote;
+  private Predicate<String> resolves = HetznerAccess::resolvable;
 
   @Inject
   HetznerAccess(AcmeConfig acme, OidcClients oidcClients, WorkloadCertificate workload) {
@@ -110,6 +123,57 @@ public class HetznerAccess {
       said(direct() ? "with the configured Hetzner token" : "with the edge's qits bearer", api);
       return new HetznerRoute.Hop(plainClient(), api, bearer);
     };
+  }
+
+  /** For a suite: how the egress alias is looked up. */
+  HetznerAccess resolvingWith(Predicate<String> resolver) {
+    this.resolves = resolver;
+    return this;
+  }
+
+  /**
+   * Whether this edge writes DNS and orders certificates now (qits-2784): always in direct mode
+   * (the seed edge, which dials api.hetzner.cloud itself), and otherwise iff the egress alias
+   * resolves on this container's network. Asked before any Hetzner call, on every pass, so the
+   * hand-over follows egress' networks within one pass. One INFO line whenever the answer changes.
+   */
+  public boolean writer() {
+    boolean direct;
+    try {
+      direct = direct();
+    } catch (Exception unreadable) {
+      // An empty or unreadable token file: the caller's bearer() refuses with the reason.
+      direct = true;
+    }
+    if (direct) {
+      changed(true, "this edge writes DNS and orders certificates: it holds a Hetzner token");
+      return true;
+    }
+    String alias = certificateApi().getHost();
+    boolean now = alias != null && resolves.test(alias);
+    changed(
+        now,
+        now
+            ? "this edge writes DNS and orders certificates: " + alias + " resolves here"
+            : "this edge is dormant: " + alias + " does not resolve on this network");
+    return now;
+  }
+
+  private void changed(boolean now, String line) {
+    Boolean before = wrote;
+    if (before == null || before != now) {
+      wrote = now;
+      LOG.info(line);
+    }
+  }
+
+  private static boolean resolvable(String host) {
+    try {
+      InetAddress.getByName(host);
+      return true;
+    } catch (UnknownHostException absent) {
+      return false;
+    }
   }
 
   /** The certificate path's base, ending in {@code /v1/}. */
