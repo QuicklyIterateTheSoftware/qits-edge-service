@@ -1,5 +1,7 @@
 # Routes qits-edge sends through qits-egress (qits-2523). Each route is a grant:
-# (application:qits-edge, route, methods). The secret's VALUE never appears here: it is the
+# (application:qits-edge, route, methods). The private edge, qits-edge-private, holds the same route
+# under its own principal in egress.private.yml (qits-2784): whichever edge resolves qits-egress' alias
+# writes. This grant stays until qits-2745 has proven the hand-over, and goes as its follow-up. The secret's VALUE never appears here: it is the
 # qits-egress setting QITS_EGRESS_SECRET_HETZNER_DNS, and the gateway injects it as the bearer.
 #
 # hetzner: the DNS-01 TXT records (HetznerDnsChallengeProvider) and the A/AAAA/CNAME host records

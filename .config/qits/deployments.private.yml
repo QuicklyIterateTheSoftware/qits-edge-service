@@ -3,7 +3,8 @@
 # application of its own, from the same release, with QITS_VARIANT=private in its container. That
 # variable is everything the edge needs to know: its exposure class, the tunnel, the DNS responder,
 # the listener allow-list, ports 80/443 and the certificate paths are derived from it in code
-# (PrivateVariantConfigSource), so this file declares no settings and there are none to set.
+# (PrivateVariantConfigSource). A variant has no settings of its own (owner ruling): the two values
+# only the install knows are READ from qits-edge's settings, by `inherit_settings:` below (qits-2784).
 #
 # THE NAME IS THE APPLICATION, not the image: the swarm service, the wire alias, the container, the
 # databases and the private volume all hang off it, and none of them may collide with the public
@@ -63,11 +64,21 @@ publishes: 47812:47812/udp
 
 # `private:wireguard` is this application's own volume, qits-edge-private-wireguard: the edge's
 # WireGuard private key, generated on first start. Losing it changes the public key every peer has
-# configured. `shared:qits-edge-letsencrypt` is the PUBLIC edge's certificate volume, read-only: this
-# edge orders nothing and serves the certificate the public edge renews, which Quarkus' TLS registry
-# reloads. Two ACME writers on one account directory would spend Let's Encrypt's weekly duplicate
-# limit twice — the deployer refuses it mounted read-write.
-volumes: private:wireguard:/work/.wireguard, shared:qits-edge-letsencrypt:/work/.letsencrypt:ro
+# configured. `shared:qits-edge-letsencrypt` is the PUBLIC edge's certificate volume — the ACME account,
+# every generation and the `current` link — mounted READ-WRITE here (qits-2784): once qits-egress is
+# private (qits-2745) only this edge reaches the Hetzner route, so it renews onto the volume every edge
+# serves from, and Quarkus' TLS registry on each picks the renewal up within a minute. Two writers on
+# one account directory are safe for two reasons: each edge orders only while qits-egress' alias
+# resolves on its own network (HetznerAccess.writer), and an order is held under a lease file on the
+# volume itself, acme/lease (AcmeLease), with the renewal decision read again under it. The deployer
+# allows the read-write mount to a variant of the volume's owner, qits-edge, and to nothing else.
+volumes: private:wireguard:/work/.wireguard, shared:qits-edge-letsencrypt:/work/.letsencrypt
+
+# THE TWO SETTINGS this edge needs to write the zone and order the certificate, read from qits-edge's
+# own rows of the same environment (qits-2784): the node's public address (HostRecords) and the ACME
+# account e-mail. One home for each value, so the two edges can never plan or order differently. The
+# deployer refuses this edge's deployment if qits-edge holds no row for either.
+inherit_settings: QITS_EDGE_DNS_NODE_ADDRESS, QITS_EDGE_ACME_EMAIL
 
 # NOT the public edge's ten minutes (qits-2223). Stop-first means no successor while this task drains,
 # so the drain is downtime for every private name and the tunnel: a stuck drain under the inherited

@@ -36,8 +36,11 @@ application: qits-edge
 # alias instead (qits.edge.idp.dial-url, qits-1403).
 #
 # The same client is the edge's identity at qits-egress (qits-2617): its Hetzner DNS calls (DNS-01 and
-# host records) go to http://<env>-qits-egress:8081/hetzner/v1/ with this client's token, under the
-# grant in .config/qits/egress.yml. The deployed edge therefore holds NO Hetzner token and none is a
+# host records) go to https://<env>-qits-egress:8082/hetzner/v1/ by its workload certificate
+# (qits-2760), or http://…:8081 with this client's token on a cold boot, under the grant in
+# .config/qits/egress.yml. TWO EDGES MAY WRITE (qits-2784): this one and qits-edge-private (its own
+# grant in egress.private.yml), each only while qits-egress' alias resolves on its own network, so
+# the writer moves with egress (qits-2745). The deployed edge therefore holds NO Hetzner token and none is a
 # setting of it: the token is qits-egress's secret setting QITS_EGRESS_SECRET_HETZNER_DNS. Only the
 # bootstrap's seed edge, which runs before qits-egress exists, still gets one (a swarm secret, with
 # QITS_EDGE_ACME_HETZNER_API_URL=https://api.hetzner.cloud/v1/), from the bootstrap's stack file.
@@ -89,7 +92,9 @@ publish_mode: ingress
 stop_grace_period: 10m
 
 # THE CERTIFICATE VOLUME, declared here rather than in deployment config (qits-1391): the ACME
-# account, every issued generation and the `current` link the TLS PEM paths point into. A private
+# account, every issued generation and the `current` link the TLS PEM paths point into. The private
+# edge mounts it read-write too and renews onto it once it is the writer (qits-2784); the overlay edge
+# mounts it read-only. Orders are kept single by the lease file acme/lease on it (AcmeLease). A private
 # volume is named `<application>-<name>`, so under `application: qits-edge` this is exactly
 # `qits-edge-letsencrypt` — the volume the bootstrap seeded and the live edge already mounts here.
 # A different name would be an empty volume, and an edge on an empty one does not start at all: the

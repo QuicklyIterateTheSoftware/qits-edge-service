@@ -368,7 +368,9 @@ tunnel (`qits.edge.wireguard.enabled=false`), declares no `sysctls`, and its inh
 declares it — `exposure: private`, its own databases, `cap_add: NET_ADMIN`, `publish_mode: host`
 (`update_order: stop-first`, because a host-mode port has one binder), `47812:47812/udp` published
 and nothing else, its own `private:wireguard` volume and the public edge's
-`qits-edge-letsencrypt` read-only.
+`qits-edge-letsencrypt` **read-write** (qits-2784: it renews onto it once it is the writer, see
+[Two writers](#two-writers-qits-2784)), and `inherit_settings: QITS_EDGE_DNS_NODE_ADDRESS,
+QITS_EDGE_ACME_EMAIL`, read from qits-edge's own settings.
 
 **`qits-private` alone, not `qits-net` too** (owner ruling, epic qits-2174): nothing private and
 nothing a private service uses sits on `qits-net`. `qits-private` is an attachable overlay without
@@ -517,7 +519,7 @@ edge — private, no tunnel — never publishes `PrivateEdgeAnnounced`, whatever
 `.config/qits/deployments.yml` says `variants: private, overlay`, and
 `.config/qits/deployments.overlay.yml` declares it — `exposure: private`, its own databases
 (`qits_edge_overlay`, `qits_edge_overlay_eventstream`) and idp client, the public edge's
-`qits-edge-letsencrypt` read-only, and nothing published, no capability, no sysctl and no
+`qits-edge-letsencrypt` read-only (it never writes: ACME and host records are off), and nothing published, no capability, no sysctl and no
 `update_order`, so **start-first**.
 
 **Three edges, three jobs.**
@@ -642,10 +644,12 @@ made — is a WARN and the name is skipped. The migration below is the one excep
 - `*`, `*.dev`, `*.*`, `*.*.*`, `*.*.*.*` and every other unlabelled record are never touched. One
   INFO per boot names the root wildcards still there as no longer needed; the owner decides.
 
-**Who writes.** The PUBLIC edge (`qits-edge`), through the same base URL and bearer its DNS-01 orders
-use (`HetznerAccess`, see [Who holds the Hetzner token](#who-holds-the-hetzner-token-qits-2617)) —
-whether or not ACME is enabled. `HostRecords` is inactive, and says why once at INFO, on the private
-edge; an edge with no Hetzner token is not inactive, it writes through qits-egress. The private
+**Who writes.** The edge on whose network qits-egress' alias resolves — see [Two
+writers](#two-writers-qits-2784) — through the same base URL and bearer its DNS-01 orders use
+(`HetznerAccess`, see [Who holds the Hetzner token](#who-holds-the-hetzner-token-qits-2617)), whether
+or not ACME is enabled. The other edge is dormant and says so once at INFO; the overlay edge never
+writes (`qits.edge.dns.records.enabled=false`). An edge with no Hetzner token is not inactive, it
+writes through qits-egress. The private
 edge's tunnel responder (`TunnelDns`) is unrelated and unchanged.
 
 **When.** A debounced reconcile (5 s) is requested whenever a route table is served — the cached
@@ -1426,6 +1430,32 @@ leaving `QITS_EDGE_ACME_EMAIL` and the Hetzner token as the edge's only settings
 since moved to qits-egress (qits-2617, below). Change a default in `application.properties` and its
 `image_defaults` pair together. A non-expiring production certificate is never replaced by staging.
 Replicas use a database lease so only one of them can place an order or renew at a time.
+
+#### Two writers (qits-2784)
+
+Two edges may write DNS and order the certificate: the public edge `qits-edge` and `qits-edge-private`.
+**Each writes only while qits-egress' alias resolves on its own network** (`HetznerAccess.writer()`,
+asked before any Hetzner call on every pass; the seed edge's direct mode always writes). On swarm an
+alias resolves only on the service's own networks, so the writer follows egress:
+
+| | egress public | egress private (qits-2745) |
+| --- | --- | --- |
+| `qits-edge` (qits-net) | **writes** | dormant, serves the volume |
+| `qits-edge-private` (qits-private) | dormant | **writes**, as `application:qits-edge-private` (`egress.private.yml`) |
+| `qits-edge-overlay` | never | never |
+
+- **One certificate, on the volume.** Both writers mount `qits-edge-letsencrypt` read-write and the
+  overlay edge read-only; every edge's TLS registry reloads it each minute. An order holds the
+  edge's database lease and then the **volume lease** `acme/lease` (`AcmeLease`, `CREATE_NEW`, a
+  stale one taken over by an atomic rename, 30 min), and reads the renewal decision again under it,
+  so an overlap orders once. The log line names the edge that installed the certificate.
+- **One plan.** The private edge plans host records from the **public** route table, fetched each
+  pass from `GET ${qits.edge.routes.url}/deployments/api/edge-routes/public`, so an overlap writes
+  the same RRsets. A fetch that fails or is refused makes the pass a seed pass: it writes, and
+  deletes nothing.
+- **Kill switches.** `QITS_EDGE_ACME_ENABLED=false` and `QITS_EDGE_DNS_RECORDS_ENABLED=false` on the
+  public edge; the private edge has no settings of its own, so its kill switch is a redeploy of the
+  previous version.
 
 #### Who holds the Hetzner token (qits-2617)
 
