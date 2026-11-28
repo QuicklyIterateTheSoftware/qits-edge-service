@@ -662,7 +662,7 @@ public class EdgeRouter {
       if (withdrawnToPrivateEdge(named, config.exposure(), routes::withdrawnHosts)) {
         // ...unless the name is a private deployment's, which this edge stores as a withdrawal: the
         // caller's resolver sent it to the wrong edge, and the name does exist (qits-2223).
-        misdirected(request, named);
+        misdirected(rc, named);
         return;
       }
       unknownApp(request, named);
@@ -1701,15 +1701,46 @@ public class EdgeRouter {
    * carries — its keep-alive is decided from the request alone — so {@code Connection: close} only
    * tells the client, and the close after the write is what makes it true.
    *
-   * <p><b>HTTP/2 gets the status alone.</b> A connection-specific header is malformed there (RFC
-   * 9113 §8.2.2), and the connection carries the client's other streams, possibly to names this
-   * edge does serve, so it is not torn down for one of them. A 421 on HTTP/2 is the signal clients
-   * already act on: retry the request on a fresh connection.
+   * <p><b>HTTP/2 gets the status, then a graceful shutdown.</b> A connection-specific header is
+   * malformed there (RFC 9113 §8.2.2), and the connection carries the client's other streams,
+   * possibly to names this edge does serve, so it is not torn down. {@link MisdirectedConnections}
+   * sends it {@code GOAWAY} once the 421 is out and closes it when its open streams end, as it does
+   * after every 421 (qits-2794): a pooled client never reconnected otherwise.
+   *
+   * <p><b>The principal first.</b> The 421 is logged with whoever the caller is (qits-2795), so a
+   * credential is put to the gate's own check before the answer is written; the result goes to the
+   * log line and nowhere else. A credential the check refuses, or cannot make, is {@code
+   * unverified}, and no claim of it is read.
    */
-  private void misdirected(HttpServerRequest request, HostEnvironments.Route named) {
-    LOG.infof(
-        "a private deployment's name reached the public edge, answered 421: %s %s on %s",
-        request.method(), request.path(), authority(request));
+  private void misdirected(RoutingContext rc, HostEnvironments.Route named) {
+    HttpServerRequest request = rc.request();
+    Future<String> principal;
+    if (!EdgeAuth.carriesCredential(request)) {
+      principal = Future.succeededFuture("none");
+    } else {
+      try {
+        principal =
+            auth.checkCredential(request)
+                .map(
+                    problem ->
+                        problem == null
+                            ? MisdirectedConnections.principal(
+                                request.getHeader(HttpHeaders.AUTHORIZATION))
+                            : "unverified");
+      } catch (RuntimeException failure) {
+        principal = Future.succeededFuture("unverified");
+      }
+    }
+    principal.onComplete(
+        resolved -> {
+          rc.put(
+              MisdirectedConnections.PRINCIPAL,
+              resolved.succeeded() ? resolved.result() : "unverified");
+          writeMisdirected(request, named);
+        });
+  }
+
+  private void writeMisdirected(HttpServerRequest request, HostEnvironments.Route named) {
     boolean http1 =
         request.version() == HttpVersion.HTTP_1_1 || request.version() == HttpVersion.HTTP_1_0;
     var response =
