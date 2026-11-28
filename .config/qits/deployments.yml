@@ -35,12 +35,11 @@ application: qits-edge
 # that is idp's public name, served by this very process, so the edge dials idp on its internal
 # alias instead (qits.edge.idp.dial-url, qits-1403).
 #
-# The same client is the edge's identity at qits-egress (qits-2617): its Hetzner DNS calls (DNS-01 and
-# host records) go to https://<env>-qits-egress:8082/hetzner/v1/ by its workload certificate
-# (qits-2760), or http://…:8081 with this client's token on a cold boot, under the grant in
-# .config/qits/egress.yml. TWO EDGES MAY WRITE (qits-2784): this one and qits-edge-private (its own
-# grant in egress.private.yml), each only while qits-egress' alias resolves on its own network, so
-# the writer moves with egress (qits-2745). The deployed edge therefore holds NO Hetzner token and none is a
+# The same client was the edge's identity at qits-egress (qits-2617). TWO EDGES MAY WRITE (qits-2784):
+# this one and qits-edge-private, each only while qits-egress' alias resolves on its own network, so
+# the writer moves with egress. Egress is private (qits-2745), so qits-edge-private writes, by its
+# workload certificate under its grant in egress.private.yml, and this edge is dormant and holds no
+# grant (egress.yml is `routes: []`, qits-2802). The deployed edge therefore holds NO Hetzner token and none is a
 # setting of it: the token is qits-egress's secret setting QITS_EGRESS_SECRET_HETZNER_DNS. Only the
 # bootstrap's seed edge, which runs before qits-egress exists, still gets one (a swarm secret, with
 # QITS_EDGE_ACME_HETZNER_API_URL=https://api.hetzner.cloud/v1/), from the bootstrap's stack file.

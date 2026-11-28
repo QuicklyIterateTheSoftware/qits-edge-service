@@ -1465,25 +1465,27 @@ decides per pass:
 
 | edge | base URL | bearer | who holds the Hetzner token |
 | --- | --- | --- | --- |
-| **deployed** `qits-edge` | default `http://${QITS_ENVIRONMENT}-qits-egress:8081/hetzner/v1/` | the edge's own `qits` oidc-client access token (sub `<env>-qits-edge`), kept until a minute before it expires | qits-egress only: its secret setting `QITS_EGRESS_SECRET_HETZNER_DNS` |
+| **deployed** writer — `qits-edge-private` while egress is private — **on a cold boot**, before it holds a workload certificate (below) | default `http://${QITS_ENVIRONMENT}-qits-egress:8081/hetzner/v1/` | the edge's own `qits` oidc-client access token, kept until a minute before it expires | qits-egress only: its secret setting `QITS_EGRESS_SECRET_HETZNER_DNS` |
 | **seed** edge of a bootstrap stack | `https://api.hetzner.cloud/v1/`, set by the stack | the Hetzner token from `QITS_EDGE_ACME_HETZNER_TOKEN_FILE=/run/secrets/qits-dns-hetzner-token` | the bootstrap's swarm secret |
 
 The gateway authenticates the edge from its bearer, strips it, injects the Hetzner token for the
 `hetzner` route and forwards `/hetzner/v1/zones/…` to `https://api.hetzner.cloud/v1/zones/…`. The
-grant is this repository's `.config/qits/egress.yml`: route `hetzner`, target
-`https://api.hetzner.cloud`, secret `HETZNER_DNS`, inject `bearer`, methods `GET, POST, PUT, DELETE`
-— exactly the methods `HetznerApi` sends. A new Hetzner call with another method needs that list
-widened in the same change.
+grant is the writer's: `.config/qits/egress.private.yml` for `application:qits-edge-private`, route
+`hetzner`, target `https://api.hetzner.cloud`, secret `HETZNER_DNS`, inject `bearer`, methods `GET,
+POST, PUT, DELETE` — exactly the methods `HetznerApi` sends. A new Hetzner call with another method
+needs that list widened in the same change. The public edge's `.config/qits/egress.yml` is `routes:
+[]` since qits-2802: it is dormant while egress is private, so it holds no grant. Should egress go
+public again, restore the route there in the same change (the file carries it, commented).
 
 **By certificate, no bearer (epic qits-2626, qits-2760).** The deployed edge keeps a workload
-certificate for `application:qits-edge` (qits-trust-core's `WorkloadCertificate`,
+certificate for its own application, `application:qits-edge` or `application:qits-edge-private` (qits-trust-core's `WorkloadCertificate`,
 `qits.workload-certificate.enabled=true`): made in memory at boot, issued by qits-certificates for
 its `qits` client's bearer, renewed at 2/3 of its day. While it holds one and no Hetzner token is
 configured, every Hetzner request goes to the same route on qits-egress' TLS proxy listener,
 `qits.edge.acme.hetzner-certificate-api-url` (default
 `https://${QITS_ENVIRONMENT}-qits-egress:8082/hetzner/v1/`), with the certificate and **no
-`Authorization`** — egress' audit line names it `principal=application:qits-edge
-auth=certificate clientSerial=<hex>`. The client trusts the JDK's CAs or the platform anchors
+`Authorization`** — egress' audit line names it `principal=application:qits-edge-private
+auth=certificate clientSerial=<hex>` for the writer. The client trusts the JDK's CAs or the platform anchors
 (`PlatformTrust`), and checks the host name against egress' `DNS:<env>-qits-egress`.
 
 - **Decided per request** (`HetznerAccess.route`, `HetznerRoute` in the acme module), so a
@@ -1508,8 +1510,9 @@ gateway would hide it. The token goes only where `QITS_EDGE_ACME_HETZNER_API_URL
 configured token with the default URL would send it to the gateway, which refuses it (no qits
 identity) — direct mode needs both keys, as the seed stack sets them.
 
-**When the gateway refuses.** qits-egress answers 403 for a call without a grant (the edge's
-`egress.yml` not yet in the deployer's table), 502 `secret not configured` before
+**When the gateway refuses.** qits-egress answers 403 for a call without a grant (the writing edge's
+egress file not yet in the deployer's table, or the public edge writing while its `egress.yml` is
+`routes: []`), 502 `secret not configured` before
 `QITS_EGRESS_SECRET_HETZNER_DNS` exists, 503 without a grant table; a 4xx from Hetzner comes back
 through it unchanged. Each is thrown with the method, the path, the authority that answered, the
 status and the body (no secret in either), and handled exactly like a Hetzner error: the certificate

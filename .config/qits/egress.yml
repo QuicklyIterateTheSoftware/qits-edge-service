@@ -1,20 +1,22 @@
-# Routes qits-edge sends through qits-egress (qits-2523). Each route is a grant:
-# (application:qits-edge, route, methods). The private edge, qits-edge-private, holds the same route
-# under its own principal in egress.private.yml (qits-2784): whichever edge resolves qits-egress' alias
-# writes. This grant stays until qits-2745 has proven the hand-over, and goes as its follow-up. The secret's VALUE never appears here: it is the
-# qits-egress setting QITS_EGRESS_SECRET_HETZNER_DNS, and the gateway injects it as the bearer.
+# Routes qits-edge, the public edge, sends through qits-egress (qits-2523): none (qits-2802).
 #
-# hetzner: the DNS-01 TXT records (HetznerDnsChallengeProvider) and the A/AAAA/CNAME host records
-# (HetznerAddressRecords), both on zones/<zone>/rrsets. The edge dials
-# http://<env>-qits-egress:8081/hetzner/v1/..., which the gateway forwards to
-# https://api.hetzner.cloud/v1/... — so the target carries no /v1. The methods are exactly the ones
-# HetznerApi sends: GET (find, list, get), POST (create, add/remove/set_records, change_ttl),
-# PUT (labels) and DELETE (an RRSet). Only the deployed edge uses the route; the seed edge a
-# bootstrap starts calls api.hetzner.cloud directly with its own swarm secret.
+# qits-egress is private (qits-2745), so its alias does not resolve on qits-net and this edge is
+# dormant (HetznerAccess.writer): it makes no Hetzner call, and a grant for application:qits-edge
+# would only be a grant to a principal that never writes. The writer is qits-edge-private, which holds
+# the hetzner route under its own principal in egress.private.yml (qits-2784). The certificate on the
+# shared qits-edge-letsencrypt volume is renewed by that edge alone; this one serves it.
+#
+# Revert: only if qits-egress goes public again (its `exposure: private` deleted) is this edge the
+# writer again, and then restore the route below in the same change:
+#
+#   routes:
+#     - name: hetzner
+#       target: https://api.hetzner.cloud
+#       secret: HETZNER_DNS
+#       inject: bearer
+#       methods: [GET, POST, PUT, DELETE]
+#
+# The seed edge a bootstrap starts needs no grant either: it calls api.hetzner.cloud directly with its
+# own swarm secret.
 version: 1
-routes:
-  - name: hetzner
-    target: https://api.hetzner.cloud
-    secret: HETZNER_DNS
-    inject: bearer
-    methods: [GET, POST, PUT, DELETE]
+routes: []

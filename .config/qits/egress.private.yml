@@ -1,13 +1,18 @@
 # Routes qits-edge-private, the private variant (deployments.private.yml), sends through qits-egress
 # (qits-2784). A variant is an application of its own, so its grants are its own file: each route is
 # a grant (application:qits-edge-private, route, methods), read by qits-deployments for this variant
-# alone. The overlay variant has no file and no grant: it never writes.
+# alone. The overlay variant has no file and no grant: it never writes. The secret's VALUE never
+# appears here: it is the qits-egress setting QITS_EGRESS_SECRET_HETZNER_DNS, and the gateway injects
+# it as the bearer.
 #
-# hetzner: copied from egress.yml. Once qits-egress is private (qits-2745) the public edge cannot reach
-# it, and this edge takes over the zone's host records (HostRecords) and the certificate's DNS-01 TXT
-# records (HetznerDnsChallengeProvider), dialling https://<env>-qits-egress:8082/hetzner/v1/ by its
-# workload certificate. Until then the alias does not resolve on qits-private and the edge is dormant
-# (HetznerAccess.writer), so the grant is unused. The methods are exactly the ones HetznerApi sends.
+# hetzner: qits-egress is private (qits-2745), so its alias resolves on qits-private and this edge is
+# the writer (HetznerAccess.writer): the zone's host records (HostRecords) and the certificate's DNS-01
+# TXT records (HetznerDnsChallengeProvider), all on zones/<zone>/rrsets. It dials
+# https://<env>-qits-egress:8082/hetzner/v1/ by its workload certificate, no bearer (on a cold boot,
+# before it holds one, http://<env>-qits-egress:8081/hetzner/v1/ with its qits client's token); the
+# gateway forwards to https://api.hetzner.cloud/v1/, so the target carries no /v1. The public edge
+# holds no grant since qits-2802 (egress.yml). The methods are exactly the ones HetznerApi sends:
+# GET (find, list, get), POST (create, add/remove/set_records, change_ttl), PUT (labels) and DELETE.
 version: 1
 routes:
   - name: hetzner
