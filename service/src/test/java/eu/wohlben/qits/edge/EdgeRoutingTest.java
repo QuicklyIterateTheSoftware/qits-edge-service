@@ -2061,6 +2061,21 @@ class EdgeRoutingTest {
   }
 
   @Test
+  void aMisdirectedNameOnHttp2IsAnswered421WithNoConnectionHeader() {
+    // HTTP/2 carries no Connection header (RFC 9113 §8.2.2); the 421 is followed by a graceful
+    // GOAWAY instead (qits-2794), which MisdirectedConnectionsTest proves on the wire.
+    Instant at = Instant.now();
+    seed.deploy(exposedCi(null, at));
+    seed.deploy(exposedCi("private", at.plusMillis(1)));
+    EdgeClient.Answer misdirected = http2().get("ci.dev.acme.example.com", "/ci/api/runs", token());
+    assertEquals(HttpVersion.HTTP_2, misdirected.version());
+    assertEquals(421, misdirected.status(), misdirected.body());
+    assertTrue(misdirected.headerValues("connection").isEmpty());
+    assertTrue(misdirected.body().startsWith("`ci` is served only by the private edge"));
+    seed.deploy(exposedCi("both", at.plusMillis(2)));
+  }
+
+  @Test
   void aWithdrawnAppIsNamedToASignedInCallerAndRoutesNothing() {
     activateArtifacts();
     Instant at = Instant.now();
