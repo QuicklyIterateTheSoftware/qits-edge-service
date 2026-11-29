@@ -183,6 +183,39 @@ public interface EdgeConfig {
     Optional<String> url();
   }
 
+  /** The public edge's telemetry, held for the private edge to pull (qits-2774). */
+  Telemetry telemetry();
+
+  interface Telemetry {
+
+    /** The public edge's buffer cap: the oldest batches are dropped beyond it. */
+    @WithDefault("16777216")
+    long bufferBytes();
+
+    /**
+     * Where the private edge pulls the public edge's batches from, {@code https://node.<domain>} —
+     * set by {@link PrivateVariantConfigSource} for the private variant alone. Absent, nothing
+     * pulls.
+     */
+    Optional<String> pullUrl();
+
+    /**
+     * The one idp client allowed to pull: the {@code sub} a {@code GET /edge-telemetry} bearer must
+     * carry, the private edge's own client. A pull deletes what it acknowledges, so no other
+     * service may make one.
+     */
+    @WithDefault("${QITS_ENVIRONMENT:dev}-qits-edge-private")
+    String puller();
+
+    /** How long the puller waits between pulls that found the buffer drained. */
+    @WithDefault("PT5S")
+    Duration pullInterval();
+
+    /** The bytes one pull asks for at most. */
+    @WithDefault("4194304")
+    long pullBytes();
+  }
+
   /**
    * The startup catch-ups that read the project and WireGuard-peer projections to qits-events' head
    * ({@link ProjectSansBootstrap}, {@code wireguard.LivePeers}).

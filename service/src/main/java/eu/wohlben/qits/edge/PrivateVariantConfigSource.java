@@ -105,7 +105,10 @@ public class PrivateVariantConfigSource implements ConfigSource {
    */
   static final Map<String, String> OVERLAY;
 
-  /** The seed edge's values: a main deployment that writes, so reads qits-events (qits-2773). */
+  /**
+   * The seed edge's values: a main deployment that writes, so reads qits-events (qits-2773), and
+   * exports its telemetry directly (qits-2774).
+   */
   static final Map<String, String> SEED;
 
   static {
@@ -138,6 +141,13 @@ public class PrivateVariantConfigSource implements ConfigSource {
     // private: a catch-up through the edge it is holding back.
     values.put("qits.events.url", "http://${QITS_ENVIRONMENT:dev}-qits-events:8080");
     values.put("qits.observability.url", "https://observability.qits.${QITS_DOMAIN}");
+    // The direct export with a bearer, which application.properties replaces under %prod for the
+    // public edge with its loopback buffer (qits-2774).
+    values.put("qits.telemetry.endpoint", "${qits.observability.url}/observability/api/otel");
+    values.put("qits.telemetry.bearer.enabled", "true");
+    // And this edge pulls that buffer from the public edge's own host (qits-2774): a public host,
+    // which qits-private reaches. The overlay edge does not pull; one puller is enough.
+    values.put("qits.edge.telemetry.pull-url", "https://node.${QITS_DOMAIN}");
     // The deployer's door the private edge fetches its route table from at start (epic qits-2174),
     // and the PUBLIC table from on every host-records pass (qits-2784): both are on qits-private,
     // so
@@ -179,6 +189,8 @@ public class PrivateVariantConfigSource implements ConfigSource {
     // The overlay alone: this task is on qits-private and on nothing else that routes a caller
     // here.
     overlay.put("qits.edge.listen.allowed-local-cidrs", "10.231.0.0/20");
+    // One puller of the public edge's telemetry, the private edge (qits-2774).
+    overlay.remove("qits.edge.telemetry.pull-url");
     // Never a writer (qits-2784): it mounts the letsencrypt volume read-only and holds no grant.
     overlay.put("qits.edge.acme.enabled", "false");
     overlay.put("qits.edge.dns.records.enabled", "false");
@@ -216,6 +228,10 @@ public class PrivateVariantConfigSource implements ConfigSource {
     Map<String, String> seed = new LinkedHashMap<>();
     seed.put("qits.eventstream.enabled", "true");
     seed.put("qits.edge.catchup.required", "true");
+    // The seed edge exports directly, as before qits-2774: at bootstrap there is no private edge
+    // to pull a buffer, and qits-observability is on qits-net beside it.
+    seed.put("qits.telemetry.endpoint", "${qits.observability.url}/observability/api/otel");
+    seed.put("qits.telemetry.bearer.enabled", "true");
     SEED = Collections.unmodifiableMap(seed);
   }
 

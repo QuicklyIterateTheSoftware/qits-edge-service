@@ -1368,6 +1368,21 @@ belongs to the receiver rather than to the deployment. `OtelLogConfigTest` pins 
 bearer settings and the four log keys so a changed Quarkus default cannot switch log export off with
 a green build.
 
+**The deployed public edge exports to itself, and the private edge pulls (qits-2774).** The public
+edge sits on `qits-net` for good, and a private qits-observability is out of its reach. So under
+`%prod` its exporter posts to its own loopback, `http://127.0.0.1:8080/edge-telemetry/v1/<signal>`,
+with no bearer. `EdgeTelemetryRoute` holds each batch as it came, in a buffer capped at
+`qits.edge.telemetry.buffer-bytes` (16 MiB); a full buffer drops the oldest batches and counts
+them. qits-edge-private polls `GET https://node.<domain>/edge-telemetry?epoch=&after=` every
+`qits.edge.telemetry.pull-interval` (5 s) with its own `qits:system` bearer. The route admits that
+client alone (`qits.edge.telemetry.puller`, `<env>-qits-edge-private`), because a pull deletes what
+it acknowledges, and forwards each batch unchanged to qits-observability (`EdgeTelemetryPull`). A pull
+acknowledges what the previous one forwarded; `epoch` names the public edge's process, so a
+restarted public edge is pulled from its first batch. What is lost: what the public edge holds
+when it restarts (at most one interval), and the oldest batches of a full buffer — the private
+edge logs that count. The overlay edge does not pull, and the seed edge exports directly as before.
+Both paths are in `suppress-application-uris`, so neither the export nor the pull makes a span.
+
 **The bearer is why the private edge exports at all (qits-2188).** The public edge still dials the
 internal `qits.observability.url` alias below and never left qits-net, so an authenticated export
 costs it nothing extra; the private edge's `qits.observability.url` is qits-observability's public

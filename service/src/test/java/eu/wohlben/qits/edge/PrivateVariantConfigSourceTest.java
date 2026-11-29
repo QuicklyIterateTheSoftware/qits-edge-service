@@ -68,7 +68,7 @@ class PrivateVariantConfigSourceTest {
         "2s",
         source.getValue("qits.edge.shutdown.linger"),
         "stop-first: the linger refuses every tunnel connect, so it is short (qits-2818)");
-    assertEquals(21, source.getPropertyNames().size());
+    assertEquals(24, source.getPropertyNames().size());
     assertEquals(source.getPropertyNames(), source.getProperties().keySet());
     assertNull(source.getValue("qits.edge.domain"), "anything else keeps its default");
     assertNull(
@@ -276,7 +276,7 @@ class PrivateVariantConfigSourceTest {
     assertEquals(
         "${QITS_ENVIRONMENT:dev}-${QITS_APPLICATION:qits-edge-overlay}",
         source.getValue("qits.edge.dns.service-alias"));
-    assertEquals(23, source.getPropertyNames().size());
+    assertEquals(25, source.getPropertyNames().size());
     assertEquals(source.getPropertyNames(), source.getProperties().keySet());
     assertNull(
         new PrivateVariantConfigSource(() -> "private").getValue("qits.edge.dns.service-alias"),
@@ -360,7 +360,11 @@ class PrivateVariantConfigSourceTest {
             Map.of("QITS_DNS_HETZNER_TOKEN", "secret"))) {
       PrivateVariantConfigSource source = new PrivateVariantConfigSource(env::get);
       assertEquals(
-          Map.of("qits.eventstream.enabled", "true", "qits.edge.catchup.required", "true"),
+          Map.of(
+              "qits.eventstream.enabled", "true",
+              "qits.edge.catchup.required", "true",
+              "qits.telemetry.endpoint", "${qits.observability.url}/observability/api/otel",
+              "qits.telemetry.bearer.enabled", "true"),
           source.getProperties(),
           env.keySet().toString());
       assertNull(source.getValue("qits.edge.exposure"));
@@ -415,6 +419,53 @@ class PrivateVariantConfigSourceTest {
             .build();
     assertEquals(true, config.getValue("qits.eventstream.enabled", Boolean.class));
     assertEquals(true, config.getValue("qits.edge.catchup.required", Boolean.class));
+  }
+
+  @Test
+  void onlyThePublicEdgeExportsToItsLoopbackAndOnlyThePrivateEdgePullsIt() {
+    // qits-2774: the %prod lines of application.properties, then each variant on top.
+    Map<String, String> applicationProperties =
+        Map.of(
+            "qits.observability.url", "http://dev-qits-observability:8080",
+            "qits.telemetry.endpoint", "${qits.observability.url}/observability/api/otel",
+            "qits.telemetry.bearer.enabled", "true",
+            "%prod.qits.telemetry.endpoint", "http://127.0.0.1:8080/edge-telemetry",
+            "%prod.qits.telemetry.bearer.enabled", "false");
+    Map<String, Map<String, String>> envs =
+        Map.of(
+            "public", Map.of(),
+            "private", Map.of("QITS_VARIANT", "private"),
+            "overlay", Map.of("QITS_VARIANT", "overlay"),
+            "seed", Map.of("QITS_DNS_HETZNER_TOKEN", "secret"));
+    for (Map.Entry<String, Map<String, String>> edge : envs.entrySet()) {
+      SmallRyeConfig config =
+          new SmallRyeConfigBuilder()
+              .addDefaultInterceptors()
+              .withProfile("prod")
+              .withSources(
+                  new PropertiesConfigSource(applicationProperties, "application.properties", 250))
+              .withSources(new EnvConfigSource(Map.of("QITS_DOMAIN", "example.test"), 300))
+              .withSources(new PrivateVariantConfigSource(edge.getValue()::get))
+              .build();
+      String name = edge.getKey();
+      boolean loopback = name.equals("public");
+      assertEquals(
+          loopback
+              ? "http://127.0.0.1:8080/edge-telemetry"
+              : name.equals("seed")
+                  ? "http://dev-qits-observability:8080/observability/api/otel"
+                  : "https://observability.qits.example.test/observability/api/otel",
+          config.getValue("qits.telemetry.endpoint", String.class),
+          name);
+      assertEquals(
+          !loopback, config.getValue("qits.telemetry.bearer.enabled", Boolean.class), name);
+      assertEquals(
+          name.equals("private")
+              ? java.util.Optional.of("https://node.example.test")
+              : java.util.Optional.empty(),
+          config.getOptionalValue("qits.edge.telemetry.pull-url", String.class),
+          name);
+    }
   }
 
   @Test
