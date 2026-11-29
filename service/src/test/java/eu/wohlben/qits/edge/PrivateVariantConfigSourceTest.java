@@ -31,7 +31,10 @@ class PrivateVariantConfigSourceTest {
         "the private edge may order (qits-2784): application.properties' %prod true stands");
     assertNull(
         source.getValue("qits.edge.dns.records.enabled"), "and may write host records, by default");
-    assertEquals("https://idp.qits.${QITS_DOMAIN}/idp", source.getValue("qits.edge.idp.dial-url"));
+    assertEquals(
+        "http://${QITS_ENVIRONMENT:dev}-qits-idp:8080/idp",
+        source.getValue("qits.edge.idp.dial-url"),
+        "idp by its wire alias on qits-private (qits-2829)");
     assertEquals("https://events.qits.${QITS_DOMAIN}", source.getValue("qits.events.url"));
     assertEquals(
         "https://observability.qits.${QITS_DOMAIN}", source.getValue("qits.observability.url"));
@@ -166,8 +169,9 @@ class PrivateVariantConfigSourceTest {
             .build();
 
     assertEquals(
-        "https://idp.qits.example.test/idp",
-        privateConfig.getValue("qits.edge.idp.dial-url", String.class));
+        "http://dev-qits-idp:8080/idp",
+        privateConfig.getValue("qits.edge.idp.dial-url", String.class),
+        "idp by its wire alias, not its public name (qits-2829)");
     assertEquals(
         "https://events.qits.example.test",
         privateConfig.getValue("qits.events.url", String.class));
@@ -230,7 +234,10 @@ class PrivateVariantConfigSourceTest {
         "the overlay alone, no tunnel block");
     assertEquals("false", source.getValue("qits.edge.acme.enabled"), "never a writer (qits-2784)");
     assertEquals("false", source.getValue("qits.edge.dns.records.enabled"));
-    assertEquals("https://idp.qits.${QITS_DOMAIN}/idp", source.getValue("qits.edge.idp.dial-url"));
+    assertEquals(
+        "http://${QITS_ENVIRONMENT:dev}-qits-idp:8080/idp",
+        source.getValue("qits.edge.idp.dial-url"),
+        "idp by its wire alias on qits-private (qits-2829)");
     assertEquals("https://events.qits.${QITS_DOMAIN}", source.getValue("qits.events.url"));
     assertEquals(
         "https://observability.qits.${QITS_DOMAIN}", source.getValue("qits.observability.url"));

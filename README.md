@@ -420,7 +420,7 @@ Without the variable it is empty and the edge is the public one, unchanged.
 | `qits.edge.dns.overlay-cidr` | `10.231.0.0/20` — the tunnel DNS responder answers on `qits-private` too |
 | `qits.edge.listen.allowed-local-cidrs` | `100.96.0.0/24,10.231.0.0/20` |
 | `qits.edge.acme.enabled` | `false` — it orders nothing, it serves the public edge's certificate |
-| `qits.edge.idp.dial-url` | `https://idp.qits.<domain>/idp` — idp's public name; this edge is off `qits-net` |
+| `qits.edge.idp.dial-url` | `http://<env>-qits-idp:8080/idp` — idp by its wire alias on `qits-private` (qits-2829), which resolves while idp is `both` or private. Its public name would be the private edge itself once idp is private, and the private edge serves idp only with a route table, whose fetch needs an idp token: a cold start of both private edges would wait for itself |
 | `qits.events.url` | `https://events.qits.<domain>` — qits-events' public name, same reason |
 | `qits.observability.url` | `https://observability.qits.<domain>` — qits-observability's public name, same reason; `qits.telemetry.endpoint` derives from this key, so the exporter follows it there too, now carrying the `qits` oidc client's bearer (qits-2188) |
 | `qits.edge.routes.url` | `http://<env>-qits-deployments:8080` — where it fetches its route table at start; both are on `qits-private` (qits-2174, see *The pushed route table*) |
@@ -1213,6 +1213,17 @@ and no idle timeout, so an idp that accepts a connection and then says nothing l
 outstanding with nothing to end it — no status, no body, until the inbound connection's own idle
 timeout closes it an hour later. A docker client has no timeout of its own on a realm call, so what
 that looks like from the outside is a `docker push` that hangs rather than fails.
+
+**The last key set survives a restart** (qits-2829). Each successful JWKS fetch is stored whole in
+`edge_idp_key_set` (one row), and the boot loads it before the first request. So a restarted edge
+that cannot reach idp still verifies a token signed with a key it knew. That is what keeps the
+deployer's route-table push (`PUT /edge-route-table`) working on the public edge, which sits on
+`qits-net` alone, once idp is private. A key idp retired stays accepted until the next successful
+fetch, as it does in memory. The `/token` broker, Basic, opaque-token and session checks and the
+edge's own `qits` client token still need a live idp; nothing is turned off for them. They are lazy
+(`early-tokens-acquisition=false`) and no readiness check waits on them, so on a public edge that
+cannot reach idp they fail per request and change nothing else. By the time idp is private, the
+public edge routes nothing that uses them.
 
 ## Browser sessions — on every service's own name
 

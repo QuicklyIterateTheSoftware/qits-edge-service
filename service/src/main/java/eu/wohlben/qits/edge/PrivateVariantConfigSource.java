@@ -120,14 +120,19 @@ public class PrivateVariantConfigSource implements ConfigSource {
     values.put("qits.edge.dns.overlay-cidr", "10.231.0.0/20");
     values.put("qits.edge.listen.allowed-local-cidrs", "100.96.0.0/24,10.231.0.0/20");
     // THE PUBLIC NAMES, not the internal wire aliases application.properties states for a main
-    // deployment: this edge left qits-net (epic qits-2174, qits-2188), so dialling idp, qits-events
-    // or qits-observability by their `<env>-qits-<app>:8080` alias would reach a network it is no
+    // deployment: this edge left qits-net (epic qits-2174, qits-2188), so dialling qits-events or
+    // qits-observability by their `<env>-qits-<app>:8080` alias would reach a network it is no
     // longer on. Each is a peer this edge calls over qits-private or the WireGuard tunnel like any
     // other client, through the apex the public edge routes. `${QITS_DOMAIN}` is expanded by
     // SmallRye at lookup time like any other source's value; an operator's explicit
     // QITS_EDGE_IDP_DIAL_URL/QITS_EVENTS_URL/QITS_OBSERVABILITY_URL (ordinal 300) still wins over
     // this source's 275.
-    values.put("qits.edge.idp.dial-url", "https://idp.qits.${QITS_DOMAIN}/idp");
+    // Except idp, BY ITS WIRE ALIAS (qits-2829), which resolves on qits-private while idp is `both`
+    // or private. Its public name would be the private edge itself once idp is private, which
+    // serves idp only with a route table, and fetching that table needs an idp token: a cold start
+    // of both private edges would wait for itself. idp answers discovery with a jwks_uri for the
+    // name it was asked on, so the key set is read on the alias too.
+    values.put("qits.edge.idp.dial-url", "http://${QITS_ENVIRONMENT:dev}-qits-idp:8080/idp");
     values.put("qits.events.url", "https://events.qits.${QITS_DOMAIN}");
     values.put("qits.observability.url", "https://observability.qits.${QITS_DOMAIN}");
     // The deployer's door the private edge fetches its route table from at start (epic qits-2174),
@@ -195,7 +200,7 @@ public class PrivateVariantConfigSource implements ConfigSource {
     // out. The alias is the hop this edge's own router takes to that upstream for every other
     // caller, and qits-certificates validates the bearer itself. The private edge keeps the public
     // names, because 100.96.0.1 is its own wg0. Any other private host this edge ever dials goes
-    // the same way; idp, qits-events and qits-observability are public and stay on their names.
+    // the same way; qits-events and qits-observability are public and stay on their names.
     overlay.put(
         "qits.trust.anchors-url",
         "http://${QITS_ENVIRONMENT:dev}-qits-certificates:8080/certificates/api/anchors");

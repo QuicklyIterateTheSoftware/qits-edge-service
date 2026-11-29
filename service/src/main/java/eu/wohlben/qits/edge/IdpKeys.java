@@ -1,5 +1,8 @@
 package eu.wohlben.qits.edge;
 
+import io.agroal.api.AgroalDataSource;
+import io.quarkus.agroal.DataSource;
+import io.quarkus.runtime.StartupEvent;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
@@ -9,13 +12,21 @@ import io.vertx.core.http.RequestOptions;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.interceptor.Interceptor;
 import java.math.BigInteger;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.RSAPublicKeySpec;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,6 +50,13 @@ import org.jboss.logging.Logger;
  * <p><b>The key set's address comes from discovery</b>: {@code jwks_uri} in idp's {@code
  * /.well-known/openid-configuration}, read once and kept until a key fetch from it fails. The edge
  * does not compose a key path of its own, so it reads the keys where idp says they are.
+ *
+ * <p><b>The last key set is kept in the edge database</b> (qits-2829, {@code edge_idp_key_set}).
+ * Each successful fetch stores the JWKS document as idp served it, and the boot loads it before the
+ * first request. So a restarted edge that cannot reach idp still verifies a token signed with a key
+ * it knew: above all the deployer's route-table push ({@link RouteTableRoute}) on the public edge,
+ * which sits on qits-net while idp is private. A key idp has since retired stays accepted until the
+ * next successful fetch replaces the set, exactly as it does in memory for a running process.
  */
 @ApplicationScoped
 public class IdpKeys {
@@ -50,6 +68,11 @@ public class IdpKeys {
   @Inject AuthConfig config;
 
   @Inject Idp idp;
+
+  /** Where the last fetched key set is kept; null keeps nothing (a bare test). */
+  @Inject
+  @DataSource("edge")
+  Instance<AgroalDataSource> dataSource;
 
   private HttpClient client;
 
@@ -69,6 +92,67 @@ public class IdpKeys {
     // Its own client, not the proxy's: that one is tuned for 256 concurrent layer pushes with no
     // idle timeout, which is the opposite of a small JSON GET that must fail fast.
     client = vertx.createHttpClient();
+  }
+
+  /**
+   * Loads the stored key set at boot, before the HTTP server takes a request. A row that does not
+   * parse is logged and ignored: the next fetch replaces it.
+   */
+  void load(@Observes @Priority(Interceptor.Priority.PLATFORM_BEFORE) StartupEvent ignored) {
+    loadStored();
+  }
+
+  /** {@link #load(StartupEvent)}, callable again by a suite. */
+  void loadStored() {
+    AgroalDataSource store = store();
+    if (store == null) {
+      return;
+    }
+    try (Connection connection = store.getConnection();
+        PreparedStatement select =
+            connection.prepareStatement(
+                "select body, fetched_at from edge_idp_key_set where id = 1");
+        ResultSet row = select.executeQuery()) {
+      if (!row.next()) {
+        LOG.info("no stored idp key set: the first token fetches one");
+        return;
+      }
+      Map<String, RSAPublicKey> stored = parse(new JsonObject(row.getString(1)));
+      keys = stored;
+      LOG.infof(
+          "loaded %d stored idp signing key(s), fetched %s (qits-2829)",
+          stored.size(), row.getTimestamp(2).toInstant());
+    } catch (SQLException | RuntimeException failed) {
+      LOG.warnf("the stored idp key set is not usable (%s); the next fetch replaces it", failed);
+    }
+  }
+
+  /** Stores a fetched key set, off the event loop. A failure is logged: memory still holds it. */
+  private void store(String body) {
+    AgroalDataSource store = store();
+    if (store == null) {
+      return;
+    }
+    vertx
+        .executeBlocking(
+            () -> {
+              try (Connection connection = store.getConnection();
+                  PreparedStatement upsert =
+                      connection.prepareStatement(
+                          "insert into edge_idp_key_set (id, body, fetched_at) values (1, ?, now())"
+                              + " on conflict (id) do update set body = excluded.body,"
+                              + " fetched_at = excluded.fetched_at")) {
+                upsert.setString(1, body);
+                upsert.executeUpdate();
+              }
+              return null;
+            },
+            false)
+        .onFailure(failed -> LOG.warnf("the idp key set was not stored: %s", failed.getMessage()));
+  }
+
+  private AgroalDataSource store() {
+    return dataSource != null && dataSource.isResolvable() ? dataSource.get() : null;
   }
 
   /**
@@ -125,7 +209,14 @@ public class IdpKeys {
   }
 
   private Future<Map<String, RSAPublicKey>> fetch() {
-    return discoverJwksUri().compose(this::get).map(body -> parse(new JsonObject(body)));
+    return discoverJwksUri()
+        .compose(this::get)
+        .map(
+            body -> {
+              Map<String, RSAPublicKey> parsed = parse(new JsonObject(body));
+              store(body);
+              return parsed;
+            });
   }
 
   /** The {@code jwks_uri} idp's discovery document names, read once and then kept. */
