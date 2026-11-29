@@ -78,6 +78,8 @@ public class EdgeTelemetryPull {
 
     private long dropped;
 
+    private long skipped;
+
     Puller(Wire wire) {
       this.wire = wire;
     }
@@ -112,10 +114,25 @@ public class EdgeTelemetryPull {
       JsonArray batches = drain.getJsonArray("batches", new JsonArray());
       for (int i = 0; i < batches.size(); i++) {
         JsonObject batch = batches.getJsonObject(i);
-        byte[] body = Base64.getDecoder().decode(batch.getString("body", ""));
-        String signal = batch.getString("signal");
-        int status =
-            wire.forward(signal, batch.getString("contentType", "application/x-protobuf"), body);
+        long seq = batch.getLong("seq", after);
+        // What a pulled batch says is only looked up: the path piece and the media type forwarded
+        // are this process' constants, so no pulled text can steer this edge's bearer elsewhere.
+        String signal = EdgeTelemetryRoute.signal(batch.getString("signal"));
+        String type = EdgeTelemetryRoute.contentType(batch.getString("contentType"));
+        byte[] body = decode(batch.getString("body"));
+        if (signal == null || type == null || body == null || seq <= after) {
+          skipped++;
+          LOG.warnf(
+              "a pulled telemetry batch is not one this edge forwards (signal, type or body);"
+                  + " skipped, %d in all",
+              skipped);
+          if (seq > after) {
+            after = seq;
+          }
+          forwarded++;
+          continue;
+        }
+        int status = wire.forward(signal, type, body);
         if (status / 100 != 2) {
           if (!refusedForGood(status)) {
             // qits-observability is not taking anything now: keep the cursor, try again later.
@@ -133,6 +150,22 @@ public class EdgeTelemetryPull {
     /** A 4xx that a retry cannot change; 401, 403, 408 and 429 can. */
     static boolean refusedForGood(int status) {
       return status / 100 == 4 && status != 401 && status != 403 && status != 408 && status != 429;
+    }
+
+    private static byte[] decode(String body) {
+      if (body == null) {
+        return null;
+      }
+      try {
+        return Base64.getDecoder().decode(body);
+      } catch (IllegalArgumentException unreadable) {
+        return null;
+      }
+    }
+
+    /** The batches this process skipped as not forwardable. */
+    long skipped() {
+      return skipped;
     }
 
     long after() {

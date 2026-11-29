@@ -60,6 +60,7 @@ class EdgeTelemetryRouteTest {
   void onlyThePrivateEdgesOwnBearerMayPullAndAnotherDrainsNothing() throws Exception {
     send(
         HttpRequest.newBuilder(uri("/edge-telemetry/v1/logs"))
+            .header("Content-Type", "application/x-protobuf")
             .POST(HttpRequest.BodyPublishers.ofByteArray(new byte[] {9})));
     JsonObject before =
         new JsonObject(get(StubGateways.serviceBearer(config.telemetry().puller()), "").body());
@@ -94,6 +95,13 @@ class EdgeTelemetryRouteTest {
             HttpRequest.newBuilder(uri("/edge-telemetry/v1/profiles"))
                 .POST(HttpRequest.BodyPublishers.ofByteArray(new byte[] {1})));
     assertEquals(404, posted.statusCode());
+
+    HttpResponse<String> html =
+        send(
+            HttpRequest.newBuilder(uri("/edge-telemetry/v1/traces"))
+                .header("Content-Type", "text/html")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(new byte[] {1})));
+    assertEquals(415, html.statusCode(), "only the two OTLP encodings enter the buffer");
   }
 
   private URI uri(String path) {

@@ -106,6 +106,61 @@ class EdgeTelemetryPullTest {
   }
 
   @Test
+  void aForgedBatchIsSkippedAndCountedAndOnlyConstantsAreForwarded() throws Exception {
+    List<String> sent = new ArrayList<>();
+    JsonObject drain =
+        new JsonObject()
+            .put("epoch", "e")
+            .put("dropped", 0)
+            .put(
+                "batches",
+                new io.vertx.core.json.JsonArray()
+                    .add(batch(1, "../../idp/api/admin", "application/x-protobuf", "AQ=="))
+                    .add(batch(2, "traces", "text/html", "AQ=="))
+                    .add(batch(3, "logs", "application/x-protobuf", "not base64!"))
+                    .add(batch(4, "metrics", "Application/JSON; charset=utf-8", "AQ==")));
+    EdgeTelemetryPull.Puller puller =
+        new EdgeTelemetryPull.Puller(
+            new EdgeTelemetryPull.Wire() {
+              @Override
+              public JsonObject drain(String epoch, long after) {
+                return drain;
+              }
+
+              @Override
+              public int forward(String signal, String contentType, byte[] body) {
+                sent.add(signal + " " + contentType);
+                return 200;
+              }
+            });
+    assertEquals(4, puller.pullOnce());
+    assertEquals(List.of("metrics application/json"), sent);
+    assertEquals(3, puller.skipped());
+    assertEquals(4, puller.after());
+  }
+
+  private static JsonObject batch(long seq, String signal, String type, String body) {
+    return new JsonObject()
+        .put("seq", seq)
+        .put("signal", signal)
+        .put("contentType", type)
+        .put("body", body);
+  }
+
+  @Test
+  void theSignalAndTypeAreLookedUpNeverPassedThrough() {
+    assertEquals("traces", EdgeTelemetryRoute.signal("traces"));
+    assertEquals(null, EdgeTelemetryRoute.signal("traces/../x"));
+    assertEquals(null, EdgeTelemetryRoute.signal("TRACES"));
+    assertEquals(null, EdgeTelemetryRoute.signal(null));
+    assertEquals(
+        "application/x-protobuf", EdgeTelemetryRoute.contentType("application/x-protobuf"));
+    assertEquals("application/json", EdgeTelemetryRoute.contentType("application/json; q=1"));
+    assertEquals(null, EdgeTelemetryRoute.contentType("text/html"));
+    assertEquals(null, EdgeTelemetryRoute.contentType(null));
+  }
+
+  @Test
   void aRestartedPublicEdgeIsPulledFromItsFirstBatch() throws Exception {
     FakeWire wire = new FakeWire();
     EdgeTelemetryPull.Puller puller = new EdgeTelemetryPull.Puller(wire);

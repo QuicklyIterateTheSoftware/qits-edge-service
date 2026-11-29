@@ -16,7 +16,7 @@ import jakarta.inject.Inject;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.Base64;
-import java.util.Set;
+import java.util.Map;
 import org.jboss.logging.Logger;
 
 /**
@@ -38,7 +38,36 @@ public class EdgeTelemetryRoute {
 
   static final String PATH = "/edge-telemetry";
 
-  static final Set<String> SIGNALS = Set.of("traces", "logs", "metrics");
+  /**
+   * The three signals, each mapped to the path piece it is sent on. A caller's text is only ever
+   * looked up here; what is used is the constant, never the text (qits-2774).
+   */
+  static final Map<String, String> SIGNALS =
+      Map.of("traces", "traces", "logs", "logs", "metrics", "metrics");
+
+  /** The two OTLP/HTTP encodings, by their media type; anything else is refused. */
+  static final Map<String, String> CONTENT_TYPES =
+      Map.of(
+          "application/x-protobuf", "application/x-protobuf",
+          "application/json", "application/json");
+
+  /** The fixed path piece for a signal, or null when it is not one of the three. */
+  static String signal(String value) {
+    return value == null ? null : SIGNALS.get(value);
+  }
+
+  /**
+   * The fixed media type for a {@code Content-Type} value, parameters dropped and case ignored, or
+   * null when it is neither OTLP encoding.
+   */
+  static String contentType(String value) {
+    if (value == null) {
+      return null;
+    }
+    int semicolon = value.indexOf(';');
+    String type = (semicolon < 0 ? value : value.substring(0, semicolon)).strip();
+    return CONTENT_TYPES.get(type.toLowerCase(java.util.Locale.ROOT));
+  }
 
   /** Far above one export batch, which the exporters keep to a few hundred KB. */
   static final long BODY_LIMIT = 8L * 1024 * 1024;
@@ -82,14 +111,17 @@ public class EdgeTelemetryRoute {
   private void ingest(RoutingContext context) {
     HttpServerRequest request = context.request();
     TelemetryBuffer held = buffer();
-    String signal = context.pathParam("signal");
-    if (held == null || !loopback(request) || !SIGNALS.contains(signal)) {
+    String signal = signal(context.pathParam("signal"));
+    if (held == null || !loopback(request) || signal == null) {
       request.response().setStatusCode(404).end();
       return;
     }
-    String type = request.getHeader(HttpHeaders.CONTENT_TYPE);
-    held.add(
-        signal, type == null ? "application/x-protobuf" : type, context.body().buffer().getBytes());
+    String type = contentType(request.getHeader(HttpHeaders.CONTENT_TYPE));
+    if (type == null) {
+      request.response().setStatusCode(415).end();
+      return;
+    }
+    held.add(signal, type, context.body().buffer().getBytes());
     // An empty Export*ServiceResponse: zero bytes is that message in protobuf.
     request
         .response()
