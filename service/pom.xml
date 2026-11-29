@@ -98,7 +98,7 @@
         <qits.deployments-frontend-pacts-qits-edge-service.version>2026.1127.120653</qits.deployments-frontend-pacts-qits-edge-service.version>
         <qits.mirror-frontend-pacts-qits-edge-service.version>2026.1127.120749</qits.mirror-frontend-pacts-qits-edge-service.version>
         <qits.observability-frontend-pacts-qits-edge-service.version>2026.1129.1736</qits.observability-frontend-pacts-qits-edge-service.version>
-        <qits.orchestrator-frontend-pacts-qits-edge-service.version>2026.1127.103423</qits.orchestrator-frontend-pacts-qits-edge-service.version>
+        <qits.orchestrator-frontend-pacts-qits-edge-service.version>2026.1129.35256</qits.orchestrator-frontend-pacts-qits-edge-service.version>
         <qits.system-frontend-pacts-qits-edge-service.version>2026.1127.120732</qits.system-frontend-pacts-qits-edge-service.version>
         <qits.idp-frontend-pacts-qits-edge-service.version>2026.1119.131854</qits.idp-frontend-pacts-qits-edge-service.version>
         <qits.landing-app-pacts-qits-edge-service.version>2026.1122.110520</qits.landing-app-pacts-qits-edge-service.version>
