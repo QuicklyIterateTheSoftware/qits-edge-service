@@ -49,12 +49,12 @@ resources: postgresql:edge:qits_edge, postgresql:eventstream:qits_edge_eventstre
 
 # LIVENESS, NOT READINESS (qits-2160). The deployer turns this path into the swarm HEALTHCHECK, and
 # swarm routes the published port only to a healthy task and kills an unhealthy one. A not-ready edge
-# must still receive traffic: the catch-up barrier lives inside the router (it serves the platform
-# labels and its stored snapshot while it replays qits-events), not in swarm's routing mesh. Gated on
-# /q/health/ready, swarm sent nothing to a catching-up edge and killed it every ~90 s — so qits-events
-# could not fetch idp's keys through it, could not validate the edge's catch-up bearer, and the edge
-# and qits-events deadlocked at boot (the 2026-11-12 outage). /q/health/ready keeps its meaning,
-# "caught up to the head"; nothing in swarm waits on it.
+# must still receive traffic: the catch-up barrier lives inside the router, not in swarm's routing
+# mesh. Gated on /q/health/ready, swarm sent nothing to a catching-up edge and killed it every ~90 s,
+# and the edge and qits-events deadlocked at boot (the 2026-11-12 outage). Since qits-2773 this
+# public edge reads no qits-events at all, so it has no catch-up; the seed edge and the variants
+# still do, and the reason stands for them. /q/health/ready keeps its meaning; nothing in swarm
+# waits on it.
 #
 # Spelled because the default would be /platform-edge/q/health/<...>, derived from the name with the
 # qits- prefix dropped. The edge owns the root path space and has no segment, so that path would be

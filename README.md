@@ -105,6 +105,27 @@ edge has not got yet. `HostRecords` decides nothing until a table is actually lo
 edge that has never received one knows of no host, and deleting their DNS records on that
 word would be a wrong answer published to the internet.
 
+### Which edge reads qits-events (qits-2773)
+
+An edge reads qits-events if it is a variant (`qits-edge-private`, `qits-edge-overlay`) or holds a
+Hetzner token (the bootstrap's seed edge). The deployed public edge `qits-edge` does not. It sits on
+`qits-net` alone, qits-events moves to `qits-private` (qits-2739), and nothing it does needs events
+any more: qits-edge-private writes DNS and orders the certificate (qits-2784), and wg0 is the
+private edge's. So `application.properties` turns its bus off (`%prod.qits.eventstream.enabled=false`)
+and its catch-up barrier down (`%prod.qits.edge.catchup.required=false`). Its listeners never fire,
+and its router routes on the persisted `edge_project` rows; `<app>.qits.<domain>` routes even for
+an unread `qits` (see below). It logs one INFO line at boot, `this edge reads no qits-events
+(qits-2773): it routes on the N persisted project(s) and writes no DNS or certificate`.
+
+`PrivateVariantConfigSource` turns both keys back on for the two variants and, through a third map,
+for a main deployment with `QITS_EDGE_ACME_HETZNER_TOKEN_FILE` or `QITS_DNS_HETZNER_TOKEN` and no
+`QITS_VARIANT`: the seed edge, a writer in direct mode, which needs `ProjectCreated(qits)` for its
+first certificate. Reading events follows being a writer, so there is no new setting. If egress ever
+moved back to `qits-net` (a qits-2745 rollback), the public edge would write again on its persisted
+slugs; only `qits` exists today, so that is accepted.
+
+The catch-up below describes the edges that read events.
+
 **Swarm's healthcheck is liveness, `/q/health/live`, not readiness** (qits-2160). A not-ready edge
 must still receive traffic: the barrier lives inside the router, not in swarm's routing mesh.
 
@@ -391,6 +412,7 @@ Without the variable it is empty and the edge is the public one, unchanged.
 | key | private value |
 | --- | --- |
 | `qits.edge.exposure` | `private` |
+| `qits.eventstream.enabled` / `qits.edge.catchup.required` | `true` / `true` — it reads qits-events, which `application.properties` turns off for the public edge (qits-2773) |
 | `qits.edge.wireguard.enabled` | `true` |
 | `qits.edge.wireguard.listen-port` | `47812` |
 | `qits.edge.dns.enabled` | `true` |
@@ -950,7 +972,8 @@ a file.
 | `qits.edge.listen.allowed-local-cidrs` | `QITS_EDGE_LISTEN_ALLOWED_LOCAL_CIDRS` | — (any) | Local addresses a connection may arrive on, as CIDR blocks; set, anything else is closed before routing and the loopback is always added |
 | `qits.edge.wireguard.peers` | `QITS_EDGE_WIREGUARD_PEERS` | — | Static peers, `name:base64PublicKey:tunnelIp` comma separated; names the caller in the private edge's peer log. A malformed entry is dropped with a WARN |
 | `qits.edge.peer-log.overlay-cidr` | `QITS_EDGE_PEER_LOG_OVERLAY_CIDR` | `10.231.0.0/20` | The `qits-private` overlay; a remote inside it is `peer=overlay` |
-| `qits.edge.catchup.required` | `QITS_EDGE_CATCHUP_REQUIRED` | `true` | Runs the project and WireGuard-peer projections' startup catch-up to qits-events' head; turn off only in an intentionally offline test/dev setup |
+| `qits.edge.catchup.required` | `QITS_EDGE_CATCHUP_REQUIRED` | `true`; `false` under `%prod`, `true` again for the variants and the seed edge | Runs the project and WireGuard-peer projections' startup catch-up to qits-events' head. Off on the deployed public edge, which reads no qits-events (qits-2773) |
+| `qits.eventstream.enabled` | `QITS_EVENTSTREAM_ENABLED` | `true`; `false` under `%prod`, `true` again for the variants and the seed edge | qits-eventstream's master switch. Off, the public edge has no subscriber, sweep, dial or outbox (qits-2773) |
 | `qits.edge.catchup.retry` | `QITS_EDGE_CATCHUP_RETRY` | `PT1S` | Delay before retrying an incomplete, failed, or unavailable catch-up read |
 | `qits.edge.shutdown.linger` | `QITS_EDGE_SHUTDOWN_LINGER` | `10s` | How long the process stays alive after the HTTP drain so the kernel can send what the last responses queued; with `quarkus.shutdown.timeout` it must stay under the 10m stop grace (qits-1170) |
 | `qits.edge.idp.dial-url` | `QITS_EDGE_IDP_DIAL_URL` | `http://${QITS_ENVIRONMENT:dev}-qits-idp:8080/idp` | The address the edge dials. `/jwks`, `/token` and the two introspection paths are derived from it, never configured. It is never the issuer: the accepted `iss` is `https://idp.qits.<qits.edge.domain>` alone, derived in code and not configurable (qits-730). **Internal on purpose** (qits-1403, exception E1): `QITS_RESOURCE_IDP_URL` is not read any more, because the deployer makes it idp's public name — which this process serves — and the edge must not dial its own gate to check a token. Nothing injects `QITS_EDGE_IDP_DIAL_URL`. `QITS_IDP_DIAL_URL` is not read either (qits-540) |
@@ -976,7 +999,7 @@ a file.
 | `quarkus.oidc-client.qits.auth-server-url` | — (follows `qits.edge.idp.dial-url`) | `qits.edge.idp.dial-url`'s own value | **The token this service PRESENTS** (qits-543/qits-1330): the named client `qits`'s own `qits:system` bearer, minted by client credentials from the same `idp:client` resource as the two rows above — one credential at idp, two consumers of it here. Dials the SAME address as every other call this process makes to idp, by reference rather than by a second literal: this is the one service that derives the issuer from the domain in code (`Idp#issuer`), and restating `https://idp.qits.<domain>` here would be refused outright by `EdgeChallengeTest#theShippedFileStatesNoIssuer`. No class of this source tree spends the token today; the qits-eventstream library's calls do, through `OidcClients.getClient("qits")` (qits-1328). Off under `%dev` and `%test` |
 | `quarkus.oidc-client.qits.client-id` / `.credentials.secret` | `QITS_RESOURCE_IDP_CLIENT_ID` / `QITS_RESOURCE_IDP_CLIENT_SECRET` | `dev-qits-edge` / — | The same pair `qits.edge.idp.client-id`/`-secret` read, reused rather than duplicated |
 | `qits.observability.url` | `QITS_OBSERVABILITY_URL` | `http://qits-observability:8080` | Where telemetry goes; `qits.telemetry.endpoint` (qits-telemetry-core, qits-2188) derives the OTLP endpoint from it, bearer attached |
-| `qits.events.url` | `QITS_EVENTS_URL` | `http://${QITS_ENVIRONMENT:dev}-qits-events:8080` | Where the edge's durable consumers read qits-events. **Pinned in this repository's `application.properties`** (qits-1403, exception E1), above the qits-eventstream jar's own default, which is to move to qits-events' public name — through the edge, whose catch-up is what that name waits behind |
+| `qits.events.url` | `QITS_EVENTS_URL` | `http://${QITS_ENVIRONMENT:dev}-qits-events:8080` | Where the seed edge's durable consumers read qits-events; the variants state their own address, and the deployed public edge reads none (qits-2773). **Pinned in this repository's `application.properties`** (qits-1403, exception E1), above the qits-eventstream jar's own default, which is qits-events' public name — through the edge, whose catch-up is what that name waits behind |
 | `qits.observability.url` (as shipped) | `QITS_OBSERVABILITY_URL` | `http://${QITS_ENVIRONMENT:dev}-qits-observability:8080` | The row above names the old bare default; the shipped one is the internal alias for the public edge — it has not left qits-net, so its own telemetry must not loop through its own listener (qits-1403, exception E1). The private variant overrides this same key to the public name instead (see "The private edge" above); either way `qits.telemetry.endpoint` follows it with a bearer attached |
 | `qits.telemetry.endpoint` | — (derived) | `${qits.observability.url}/observability/api/otel` | qits-telemetry-core's own default, restated here unchanged: the module's three CDI exporters append `/v1/<signal>`. Not a second address to keep in step — only `qits.observability.url` above ever moves |
 | `qits.telemetry.bearer.enabled` / `.client` | — | `true` / `qits` | The exporters attach the named oidc client's (`qits`, configured above for qits-eventstream) current bearer to every export — on both variants, since the internal alias accepts an authenticated request as readily as an anonymous one |

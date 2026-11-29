@@ -350,6 +350,32 @@ class WireguardDeviceTest {
   }
 
   @Test
+  void anEdgeThatReadsNoEventsIsCaughtUpAtOnceWithoutACatchUp() {
+    // qits-2773: the deployed public edge's posture, catch-up not required.
+    java.util.concurrent.atomic.AtomicInteger calls =
+        new java.util.concurrent.atomic.AtomicInteger();
+    LivePeers live = new LivePeers();
+    live.catchup =
+        new eu.wohlben.qits.edge.DeploymentProjectionCatchup() {
+          @Override
+          public eu.wohlben.qits.eventstream.control.CatchupResult rebuildFromEpoch(String id) {
+            calls.incrementAndGet();
+            throw new AssertionError("no catch-up when none is required");
+          }
+
+          @Override
+          public eu.wohlben.qits.eventstream.control.CatchupResult catchUp(String id) {
+            calls.incrementAndGet();
+            throw new AssertionError("no catch-up when none is required");
+          }
+        };
+    live.beginCatchUp(false);
+    assertTrue(live.caughtUp());
+    assertNull(live.unready());
+    assertEquals(0, calls.get());
+  }
+
+  @Test
   void aRefusedSetIsTheReasonAfterEveryAttempt(@TempDir Path dir) throws Exception {
     Path socket = dir.resolve("wg0.sock");
     try (FakeUapi uapi = new FakeUapi(socket, request -> "errno=22\n\n")) {

@@ -8,6 +8,7 @@ import io.smallrye.config.EnvConfigSource;
 import io.smallrye.config.PropertiesConfigSource;
 import io.smallrye.config.SmallRyeConfig;
 import io.smallrye.config.SmallRyeConfigBuilder;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -61,7 +62,7 @@ class PrivateVariantConfigSourceTest {
         "2s",
         source.getValue("qits.edge.shutdown.linger"),
         "stop-first: the linger refuses every tunnel connect, so it is short (qits-2818)");
-    assertEquals(19, source.getPropertyNames().size());
+    assertEquals(21, source.getPropertyNames().size());
     assertEquals(source.getPropertyNames(), source.getProperties().keySet());
     assertNull(source.getValue("qits.edge.domain"), "anything else keeps its default");
     assertNull(
@@ -261,7 +262,7 @@ class PrivateVariantConfigSourceTest {
     assertEquals(
         "${QITS_ENVIRONMENT:dev}-${QITS_APPLICATION:qits-edge-overlay}",
         source.getValue("qits.edge.dns.service-alias"));
-    assertEquals(21, source.getPropertyNames().size());
+    assertEquals(23, source.getPropertyNames().size());
     assertEquals(source.getPropertyNames(), source.getProperties().keySet());
     assertNull(
         new PrivateVariantConfigSource(() -> "private").getValue("qits.edge.dns.service-alias"),
@@ -324,6 +325,82 @@ class PrivateVariantConfigSourceTest {
         assertTrue(config.getOptionalValue("qits.trust.anchors-url", String.class).isEmpty());
       }
     }
+  }
+
+  @Test
+  void bothVariantsReadQitsEvents() {
+    // qits-2773: application.properties turns the bus off for the deployed public edge.
+    for (String variant : new String[] {"private", "overlay"}) {
+      PrivateVariantConfigSource source = new PrivateVariantConfigSource(() -> variant);
+      assertEquals("true", source.getValue("qits.eventstream.enabled"), variant);
+      assertEquals("true", source.getValue("qits.edge.catchup.required"), variant);
+    }
+  }
+
+  @Test
+  void theSeedEdgeReadsQitsEventsAndNothingElse() {
+    // qits-2773: a main deployment with a Hetzner token is the bootstrap's seed edge, a writer.
+    for (Map<String, String> env :
+        List.of(
+            Map.of("QITS_EDGE_ACME_HETZNER_TOKEN_FILE", "/run/secrets/hetzner"),
+            Map.of("QITS_DNS_HETZNER_TOKEN", "secret"))) {
+      PrivateVariantConfigSource source = new PrivateVariantConfigSource(env::get);
+      assertEquals(
+          Map.of("qits.eventstream.enabled", "true", "qits.edge.catchup.required", "true"),
+          source.getProperties(),
+          env.keySet().toString());
+      assertNull(source.getValue("qits.edge.exposure"));
+    }
+  }
+
+  @Test
+  void theMainDeploymentWithoutATokenIsStillEmpty() {
+    for (Map<String, String> env :
+        List.of(
+            Map.<String, String>of(),
+            Map.of("QITS_EDGE_ACME_HETZNER_TOKEN_FILE", " "),
+            Map.of("QITS_DNS_HETZNER_TOKEN", ""))) {
+      PrivateVariantConfigSource source = new PrivateVariantConfigSource(env::get);
+      assertTrue(source.getProperties().isEmpty(), env.toString());
+      assertNull(source.getValue("qits.eventstream.enabled"), env.toString());
+    }
+  }
+
+  @Test
+  void aVariantWithATokenGetsItsVariantMap() {
+    Map<String, String> env =
+        Map.of("QITS_VARIANT", "private", "QITS_EDGE_ACME_HETZNER_TOKEN_FILE", "/run/secrets/h");
+    PrivateVariantConfigSource source = new PrivateVariantConfigSource(env::get);
+    assertEquals(PrivateVariantConfigSource.VALUES, source.getProperties());
+  }
+
+  @Test
+  void theTokenIsReadAtEveryCallNeverCached() {
+    Map<String, String> env = new java.util.HashMap<>();
+    PrivateVariantConfigSource source = new PrivateVariantConfigSource(env::get);
+    assertNull(source.getValue("qits.eventstream.enabled"));
+    env.put("QITS_DNS_HETZNER_TOKEN", "secret");
+    assertEquals("true", source.getValue("qits.eventstream.enabled"));
+  }
+
+  @Test
+  void theSeedValuesBeatTheProdLines() {
+    SmallRyeConfig config =
+        new SmallRyeConfigBuilder()
+            .withProfile("prod")
+            .withSources(
+                new PropertiesConfigSource(
+                    Map.of(
+                        "%prod.qits.eventstream.enabled", "false",
+                        "%prod.qits.edge.catchup.required", "false"),
+                    "application.properties",
+                    250))
+            .withSources(
+                new PrivateVariantConfigSource(
+                    Map.of("QITS_EDGE_ACME_HETZNER_TOKEN_FILE", "/run/secrets/h")::get))
+            .build();
+    assertEquals(true, config.getValue("qits.eventstream.enabled", Boolean.class));
+    assertEquals(true, config.getValue("qits.edge.catchup.required", Boolean.class));
   }
 
   @Test

@@ -242,6 +242,33 @@ class ProjectSansTest {
     assertEquals(0, certificates.requests.get());
   }
 
+  @Test
+  void anEdgeThatReadsNoEventsIsAuthoritativeAtOnceWithoutACatchUp() {
+    // qits-2773: the deployed public edge reads no qits-events; it routes on its persisted rows.
+    java.util.concurrent.atomic.AtomicInteger calls =
+        new java.util.concurrent.atomic.AtomicInteger();
+    DeploymentProjectionCatchup counting =
+        new DeploymentProjectionCatchup() {
+          @Override
+          public eu.wohlben.qits.eventstream.control.CatchupResult rebuildFromEpoch(String id) {
+            calls.incrementAndGet();
+            throw new AssertionError("no catch-up when none is required");
+          }
+
+          @Override
+          public eu.wohlben.qits.eventstream.control.CatchupResult catchUp(String id) {
+            calls.incrementAndGet();
+            throw new AssertionError("no catch-up when none is required");
+          }
+        };
+    ProjectSansBootstrap bootstrap =
+        new ProjectSansBootstrap(counting, certificates, false, java.time.Duration.ofSeconds(30));
+    bootstrap.begin();
+    assertTrue(bootstrap.authoritative());
+    assertEquals(0, calls.get());
+    assertEquals(0, certificates.requests.get(), "and nothing is ordered");
+  }
+
   /** A qits-events nobody can read, so the loop always reaches its retry. */
   private static DeploymentProjectionCatchup alwaysUnavailable() {
     return new DeploymentProjectionCatchup() {

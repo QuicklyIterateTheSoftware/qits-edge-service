@@ -155,9 +155,16 @@ public class LivePeers {
           TimeUnit.SECONDS);
       resender = schedule;
     }
-    if (!edge.catchup().required()) {
-      LOG.warn(
-          "wireguard peer catch-up is disabled; the peers loaded from the projection are used");
+    beginCatchUp(edge.catchup().required());
+  }
+
+  /** Reads qits-events to its head on a virtual thread, or trusts the projection when not. */
+  void beginCatchUp(boolean required) {
+    if (!required) {
+      // The deployed public edge reads no qits-events (qits-2773): its normal state, not a fault.
+      LOG.info(
+          "this edge reads no qits-events (qits-2773): the wireguard peers loaded from the"
+              + " projection are used");
       markCaughtUp();
       return;
     }
@@ -354,6 +361,11 @@ public class LivePeers {
       }
       LOG.infof("wireguard peer added: %s %s", printable(peer.name()), ip(peer));
     }
+  }
+
+  /** Whether the log head was reached, or catch-up is not required. */
+  boolean caughtUp() {
+    return caughtUp;
   }
 
   /** The set as it is now: stated peers first, then registered ones, one per key. */

@@ -2,9 +2,11 @@ package eu.wohlben.qits.edge;
 
 import eu.wohlben.qits.eventstream.control.CatchupResult;
 import io.quarkus.runtime.StartupEvent;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
+import jakarta.interceptor.Interceptor;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.jboss.logging.Logger;
@@ -44,10 +46,16 @@ public class ProjectSansBootstrap {
   @Inject EdgeConfig config;
   @Inject EdgeCertificateManager certificates;
 
+  /** Counted for the log line when no catch-up runs (qits-2773); null under the suites'. */
+  @Inject EdgeProjects projects;
+
   /** Asked for a reconcile at the head (qits-2273); null under the suites' own constructor. */
   @Inject HostRecords hostRecords;
 
-  /** Test-only escape hatch for suites that deliberately turn qits-eventstream off. */
+  /**
+   * Whether this edge reads qits-events at all: false on the deployed public edge (qits-2773) and
+   * in the suites that turn qits-eventstream off.
+   */
   boolean required;
 
   Duration retry;
@@ -67,17 +75,30 @@ public class ProjectSansBootstrap {
     this.retry = retry;
   }
 
-  void start(@Observes StartupEvent ignored) {
+  /**
+   * After {@link EdgeProjects#load}, so the log line below counts the persisted projects: a later
+   * priority than the default, and this observer only starts a thread or logs.
+   */
+  void start(@Observes @Priority(Interceptor.Priority.APPLICATION + 600) StartupEvent ignored) {
     // The same knob the routing projection reads. A suite that has no qits-events to talk to would
     // otherwise spin a virtual thread retrying against nothing for the length of the build.
     required = config.catchup().required();
     retry = config.catchup().retry();
+    begin();
+  }
+
+  /** The start, once {@link #required} and {@link #retry} are known. */
+  void begin() {
     if (!required) {
-      // Trusted by explicit configuration, exactly as the routing projection is: a suite with no
-      // qits-events to talk to must not answer every project-shaped name 503 for its whole run.
+      // Trusted by explicit configuration, exactly as the routing projection is. The deployed
+      // public edge reads no qits-events (qits-2773) and writes nothing, so this is its normal
+      // state: it routes on the persisted projection, and must not answer every project-shaped
+      // name 503 for as long as it runs.
       caughtUp.set(true);
-      LOG.warn(
-          "project SAN catch-up is disabled; the certificate covers the configured names only");
+      LOG.infof(
+          "this edge reads no qits-events (qits-2773): it routes on the %d persisted project(s)"
+              + " and writes no DNS or certificate",
+          projects == null ? 0 : projects.slugs().size());
       return;
     }
     Thread.ofVirtual().name("edge-project-sans-catchup").start(this::catchUpAndRequestReconcile);

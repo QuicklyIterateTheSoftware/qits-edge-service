@@ -4,13 +4,15 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 
 /**
  * Everything the private edge is, derived from one fact: {@code QITS_VARIANT=private}, which
  * qits-deployments injects into a variant's container (epic qits-1976). A main deployment has no
- * {@code QITS_VARIANT}, and then this source is empty and the edge is exactly the public one.
+ * {@code QITS_VARIANT}, and then this source is empty and the edge is exactly the public one,
+ * unless it is the seed edge (see below).
  *
  * <p><b>Why a source and not deployment settings.</b> The private edge's values are code, not
  * per-install configuration: its class, its tunnel, its listener, its ports and the certificate it
@@ -64,6 +66,18 @@ import org.eclipse.microprofile.config.spi.ConfigSource;
  * wire alias, because it is the resolver edge and a private name resolves for it to the tunnel
  * address. The source is one class answering per variant rather than two, because the two maps
  * differ in a handful of lines and must not drift apart in the others.
+ *
+ * <p><b>Who reads qits-events</b> (qits-2773). {@code application.properties} turns the bus off for
+ * the deployed public edge ({@code %prod.qits.eventstream.enabled=false}, catch-up not required):
+ * it writes nothing and applies nothing, so it routes on its persisted projections. Both variant
+ * maps turn it back on, because the overlay edge routes every private name on the project tiers and
+ * the private edge writes DNS and the certificate from the projects and the tunnel address. The
+ * third map, {@link #SEED}, is the bootstrap's seed edge: a main deployment with no {@code
+ * QITS_VARIANT} but a Hetzner token ({@code QITS_EDGE_ACME_HETZNER_TOKEN_FILE} or {@code
+ * QITS_DNS_HETZNER_TOKEN}), so a writer in direct mode, which needs {@code ProjectCreated(qits)}
+ * for its first certificate. So reading events follows being a writer, not being the main
+ * deployment, and there is no new setting. Both variables are read per call, like {@code
+ * QITS_VARIANT}.
  */
 public class PrivateVariantConfigSource implements ConfigSource {
 
@@ -76,6 +90,11 @@ public class PrivateVariantConfigSource implements ConfigSource {
   /** The overlay edge's variant: {@code qits-private} alone, no tunnel (qits-2304). */
   static final String OVERLAY_VARIANT = "overlay";
 
+  /** The seed edge's token variables: either, non-blank and with no variant, is the seed edge. */
+  static final String ACME_TOKEN_FILE = "QITS_EDGE_ACME_HETZNER_TOKEN_FILE";
+
+  static final String DNS_TOKEN = "QITS_DNS_HETZNER_TOKEN";
+
   static final int ORDINAL = 275;
 
   /** The private edge's values, in the order they are documented in README.md. */
@@ -86,9 +105,15 @@ public class PrivateVariantConfigSource implements ConfigSource {
    */
   static final Map<String, String> OVERLAY;
 
+  /** The seed edge's values: a main deployment that writes, so reads qits-events (qits-2773). */
+  static final Map<String, String> SEED;
+
   static {
     Map<String, String> values = new LinkedHashMap<>();
     values.put("qits.edge.exposure", "private");
+    // Reads qits-events, which application.properties turns off for the public edge (qits-2773).
+    values.put("qits.eventstream.enabled", "true");
+    values.put("qits.edge.catchup.required", "true");
     values.put("qits.edge.wireguard.enabled", "true");
     values.put("qits.edge.wireguard.listen-port", "47812");
     values.put("qits.edge.dns.enabled", "true");
@@ -178,30 +203,50 @@ public class PrivateVariantConfigSource implements ConfigSource {
         "qits.workload-certificate.url",
         "http://${QITS_ENVIRONMENT:dev}-qits-certificates:8080/certificates/api/workload-certificates");
     OVERLAY = Collections.unmodifiableMap(overlay);
+
+    Map<String, String> seed = new LinkedHashMap<>();
+    seed.put("qits.eventstream.enabled", "true");
+    seed.put("qits.edge.catchup.required", "true");
+    SEED = Collections.unmodifiableMap(seed);
   }
 
-  private final Supplier<String> variant;
+  private final Function<String, String> env;
 
   /** The source Quarkus instantiates: it reads the process environment. */
   public PrivateVariantConfigSource() {
-    this(() -> System.getenv(VARIANT));
+    this((Function<String, String>) System::getenv);
   }
 
+  /** Reads every variable through {@code env}, per call. */
+  PrivateVariantConfigSource(Function<String, String> env) {
+    this.env = env;
+  }
+
+  /** A source with this variant and no token, for a test. */
   PrivateVariantConfigSource(Supplier<String> variant) {
-    this.variant = variant;
+    this(name -> VARIANT.equals(name) ? variant.get() : null);
   }
 
   /** The values for the variant this process is now, or none: read afresh on every call. */
   private Map<String, String> values() {
-    String value = variant.get();
+    String value = env.apply(VARIANT);
     if (value == null) {
-      return Map.of();
+      return seed() ? SEED : Map.of();
     }
     return switch (value.strip()) {
       case PRIVATE -> VALUES;
       case OVERLAY_VARIANT -> OVERLAY;
       default -> Map.of();
     };
+  }
+
+  /** Whether this main deployment holds a Hetzner token, i.e. is the bootstrap's seed edge. */
+  private boolean seed() {
+    return !blank(env.apply(ACME_TOKEN_FILE)) || !blank(env.apply(DNS_TOKEN));
+  }
+
+  private static boolean blank(String value) {
+    return value == null || value.isBlank();
   }
 
   @Override
@@ -221,7 +266,7 @@ public class PrivateVariantConfigSource implements ConfigSource {
 
   @Override
   public String getName() {
-    return "qits-edge variant (QITS_VARIANT=private or overlay)";
+    return "qits-edge variant (QITS_VARIANT=private or overlay, or the seed edge)";
   }
 
   @Override
