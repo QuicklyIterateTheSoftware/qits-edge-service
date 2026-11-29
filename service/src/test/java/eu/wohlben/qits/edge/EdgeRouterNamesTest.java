@@ -299,6 +299,52 @@ class EdgeRouterNamesTest {
         "a door is never misdirected");
   }
 
+  private static Function<String, Map<String, EdgeRoutes.Withdrawn>> withdrawnApp(
+      String application, String host, String exposure) {
+    Map<String, EdgeRoutes.Withdrawn> dev =
+        Map.of(application, new EdgeRoutes.Withdrawn(host, exposure));
+    return environment -> "dev".equals(environment) ? dev : Map.of();
+  }
+
+  @Test
+  void aPlatformLabelFollowsAPrivateWithdrawalOnThePublicEdge() {
+    // qits-2747, qits-2829: served from code until the table withdraws it as private.
+    for (String[] label : new String[][] {{"registry", "qits-artifacts"}, {"idp", "qits-idp"}}) {
+      Route named = new Route("dev", label[0], null);
+      assertFalse(
+          EdgeRouter.platformLabelWithdrawnToPrivateEdge(
+              named, ExposureClass.PUBLIC, environment -> Map.of()),
+          "no table word: served from code, " + label[0]);
+      assertTrue(
+          EdgeRouter.platformLabelWithdrawnToPrivateEdge(
+              named, ExposureClass.PUBLIC, withdrawnApp(label[1], label[0], "private")),
+          label[0]);
+      assertFalse(
+          EdgeRouter.platformLabelWithdrawnToPrivateEdge(
+              named, ExposureClass.PUBLIC, withdrawnApp(label[1], label[0], "public")),
+          "a public withdrawal is the private edge's, " + label[0]);
+      assertFalse(
+          EdgeRouter.platformLabelWithdrawnToPrivateEdge(
+              named, ExposureClass.PRIVATE, withdrawnApp(label[1], label[0], "private")),
+          "the rule is the public edge's, " + label[0]);
+      assertFalse(
+          EdgeRouter.platformLabelWithdrawnToPrivateEdge(
+              new Route("prod", label[0], null),
+              ExposureClass.PUBLIC,
+              withdrawnApp(label[1], label[0], "private")),
+          "per environment, " + label[0]);
+    }
+    assertFalse(
+        EdgeRouter.platformLabelWithdrawnToPrivateEdge(
+            new Route("dev", "ci", null),
+            ExposureClass.PUBLIC,
+            withdrawnApp("qits-ci", "ci", "private")),
+        "a published app's name is withdrawnToPrivateEdge's, not this rule's");
+    assertTrue(
+        EdgeRouter.misdirectedBody(new Route("dev", "idp", null))
+            .startsWith("`idp` is served only by the private edge"));
+  }
+
   @Test
   void theMisdirectedAnswerNamesThePrivateEdgeAndLaundersTheLabel() {
     String body = EdgeRouter.misdirectedBody(new Route("dev", null, "mcp"));

@@ -95,7 +95,8 @@ deploy, and on each observation pass while the edge reports an older version.
 - **the public edge** is ready with a table, **or with none ever received**. The deployer pushes its
   first table only once the edge reports healthy, so a public edge that waited for that push would
   wait forever. A cold start — an empty database — therefore serves the **platform app labels**
-  (`PlatformApps`: `registry`, `idp`) from code, every other name as the `404`
+  (`PlatformApps`: `registry`, `idp`) from code — until a loaded table withdraws one as `private`,
+  then it is the `421` every private app's name is (qits-2747, qits-2829) — every other name as the `404`
   it is until the first push a few seconds later, and an empty `/main-navigation`.
 
 The platform labels are code for a second reason (qits-1403): the edge's own project and peer

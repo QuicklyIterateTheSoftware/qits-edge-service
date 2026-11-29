@@ -1182,9 +1182,10 @@ public class HostRecords {
 
   /**
    * The public host labels of one environment: the route table's and every {@link PlatformApps}
-   * label, once each. PlatformApps answer from code on every tier, table or not — idp above all,
-   * whose name qits-events fetches its keys through — so they get their records whether or not the
-   * table lists them.
+   * label, once each. PlatformApps answer from code on every tier while no table withdraws them, so
+   * they get their records whether or not the table lists them. A label the table withdraws as
+   * private (qits-2747, qits-2829) gets the tunnel address instead: {@link #plan} lets a private
+   * name win over its CNAME.
    */
   static Set<String> publicHosts(Collection<String> table) {
     Set<String> hosts = new TreeSet<>(PlatformApps.labels());
