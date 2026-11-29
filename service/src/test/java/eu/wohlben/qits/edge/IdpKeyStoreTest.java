@@ -37,6 +37,8 @@ class IdpKeyStoreTest {
 
   @Inject Idp idp;
 
+  @Inject EdgeConfig edgeConfig;
+
   @Inject
   @DataSource("edge")
   Instance<AgroalDataSource> edge;
@@ -83,6 +85,68 @@ class IdpKeyStoreTest {
                 .toCompletionStage()
                 .toCompletableFuture()
                 .get(10, TimeUnit.SECONDS));
+  }
+
+  @Test
+  void theKeySetIsFetchedOnTheDialOriginWhateverDiscoveryNames() throws Exception {
+    // qits-2836: idp's discovery names its PUBLIC host in jwks_uri; an edge that dials idp by its
+    // wire alias must still fetch the keys there, never from the public name.
+    java.util.List<String> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
+    io.vertx.core.http.HttpServer server =
+        vertx
+            .createHttpServer()
+            .requestHandler(
+                request -> {
+                  asked.add(request.path());
+                  if (request.path().equals("/idp/.well-known/openid-configuration")) {
+                    request
+                        .response()
+                        .end(
+                            new io.vertx.core.json.JsonObject()
+                                .put("issuer", Idp.issuer(edgeConfig.domain()))
+                                .put("jwks_uri", "https://idp.qits.unreachable.invalid/idp/jwks")
+                                .encode());
+                  } else if (request.path().equals("/idp/jwks")) {
+                    request.response().end(TestTokens.jwks().encode());
+                  } else {
+                    request.response().setStatusCode(404).end();
+                  }
+                })
+            .listen(0, "127.0.0.1")
+            .toCompletionStage()
+            .toCompletableFuture()
+            .get(10, TimeUnit.SECONDS);
+    try {
+      Idp alias = new Idp();
+      alias.edge = edgeConfig;
+      alias.configuredDial = "http://127.0.0.1:" + server.actualPort() + "/idp";
+      IdpKeys keys = keys(alias);
+      assertEquals(
+          TestTokens.IDP.getPublic(),
+          keys.find(TestTokens.KID)
+              .toCompletionStage()
+              .toCompletableFuture()
+              .get(10, TimeUnit.SECONDS));
+      assertEquals("http://127.0.0.1:" + server.actualPort() + "/idp/jwks", keys.jwksUri);
+      assertEquals(java.util.List.of("/idp/.well-known/openid-configuration", "/idp/jwks"), asked);
+    } finally {
+      server.close();
+    }
+  }
+
+  @Test
+  void theOriginIsTheDialsAndThePathIdps() {
+    assertEquals(
+        "http://dev-qits-idp:8080/idp/jwks",
+        IdpKeys.onDialOrigin(
+            "https://idp.qits.wohlben.eu/idp/jwks", "http://dev-qits-idp:8080/idp"));
+    assertEquals(
+        "http://dev-qits-idp:8080/idp/jwks?v=2",
+        IdpKeys.onDialOrigin(
+            "https://idp.qits.wohlben.eu/idp/jwks?v=2", "http://dev-qits-idp:8080/idp/"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> IdpKeys.onDialOrigin("https://idp.qits.wohlben.eu/idp/jwks", "dev-qits-idp"));
   }
 
   private Idp unreachable() {

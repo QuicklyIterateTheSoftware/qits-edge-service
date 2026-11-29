@@ -19,6 +19,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
 import java.math.BigInteger;
+import java.net.URI;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.interfaces.RSAPublicKey;
@@ -49,7 +50,8 @@ import org.jboss.logging.Logger;
  *
  * <p><b>The key set's address comes from discovery</b>: {@code jwks_uri} in idp's {@code
  * /.well-known/openid-configuration}, read once and kept until a key fetch from it fails. The edge
- * does not compose a key path of its own, so it reads the keys where idp says they are.
+ * does not compose a key path of its own: it reads the key set at the path idp names, on the origin
+ * it dials idp at (qits-2836).
  *
  * <p><b>The last key set is kept in the edge database</b> (qits-2829, {@code edge_idp_key_set}).
  * Each successful fetch stores the JWKS document as idp served it, and the boot loads it before the
@@ -228,7 +230,8 @@ public class IdpKeys {
     return get(idp.discoveryUri())
         .map(
             body -> {
-              String discovered = discovered(new JsonObject(body), idp.issuers());
+              String discovered =
+                  onDialOrigin(discovered(new JsonObject(body), idp.issuers()), idp.dialBase());
               jwksUri = discovered;
               return discovered;
             });
@@ -251,6 +254,29 @@ public class IdpKeys {
           issuer, issuers);
     }
     return uri;
+  }
+
+  /**
+   * The key set's address on the origin this edge dials idp at (qits-2836): the {@code jwks_uri}'s
+   * path and query, under the scheme, host and port of {@code qits.edge.idp.dial-url}.
+   *
+   * <p>idp names its public host in {@code jwks_uri}, whatever name it was asked on. The variant
+   * edges dial idp by its wire alias because the public name is out of their reach once idp is
+   * private (the overlay edge resolves it to 100.96.0.1, the private edge to itself). So the path
+   * is taken from idp and the origin from this edge. The issuer is not touched: it is compared, and
+   * stays the public one ({@link Idp#issuers()}).
+   */
+  static String onDialOrigin(String jwksUri, String dialBase) {
+    URI jwks = URI.create(jwksUri);
+    URI dial = URI.create(dialBase);
+    if (jwks.getRawPath() == null || dial.getScheme() == null || dial.getRawAuthority() == null) {
+      throw new IllegalArgumentException("idp's jwks_uri is not a usable address: " + jwksUri);
+    }
+    return dial.getScheme()
+        + "://"
+        + dial.getRawAuthority()
+        + jwks.getRawPath()
+        + (jwks.getRawQuery() == null ? "" : "?" + jwks.getRawQuery());
   }
 
   private Future<String> get(String uri) {

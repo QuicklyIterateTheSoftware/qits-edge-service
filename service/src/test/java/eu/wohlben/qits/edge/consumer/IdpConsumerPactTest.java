@@ -43,7 +43,11 @@ class IdpConsumerPactTest {
     run(
         IdpContract.DISCOVERY,
         (probe, recorded, params) ->
-            assertEquals(recorded.path("jwks_uri").asText(), probe.discoverJwksUri()));
+            // The recorded path on the origin the edge dials (qits-2836).
+            assertEquals(
+                eu.wohlben.qits.edge.IdpProbe.onDialOrigin(
+                    recorded.path("jwks_uri").asText(), probe.dial()),
+                probe.discoverJwksUri()));
   }
 
   @Test

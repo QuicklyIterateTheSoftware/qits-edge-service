@@ -47,6 +47,11 @@ public final class IdpProbe implements AutoCloseable {
     return idp.dialBase();
   }
 
+  /** {@link IdpKeys#onDialOrigin}, for a suite outside this package. */
+  public static String onDialOrigin(String jwksUri, String dialBase) {
+    return IdpKeys.onDialOrigin(jwksUri, dialBase);
+  }
+
   /** {@code GET <dial>/.well-known/openid-configuration}: the {@code jwks_uri} the edge follows. */
   public String discoverJwksUri() throws Exception {
     return keys()

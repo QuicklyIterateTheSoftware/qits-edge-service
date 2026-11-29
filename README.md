@@ -1214,6 +1214,11 @@ outstanding with nothing to end it — no status, no body, until the inbound con
 timeout closes it an hour later. A docker client has no timeout of its own on a realm call, so what
 that looks like from the outside is a `docker push` that hangs rather than fails.
 
+**The key set is read on the dial origin** (qits-2836). idp's discovery document names its public
+host in `jwks_uri`, whatever name it was asked on. The edge takes the path from it and the scheme,
+host and port from `qits.edge.idp.dial-url`, so the variant edges fetch the keys on idp's wire alias
+too. The accepted issuer stays the public one.
+
 **The last key set survives a restart** (qits-2829). Each successful JWKS fetch is stored whole in
 `edge_idp_key_set` (one row), and the boot loads it before the first request. So a restarted edge
 that cannot reach idp still verifies a token signed with a key it knew. That is what keeps the
