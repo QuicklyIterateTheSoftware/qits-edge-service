@@ -507,12 +507,19 @@ tunnel-node build in flight. Three things shorten that:
   from the stored projection: <n> peers, <m> dialled at their saved endpoint`. Readiness still
   waits for the catch-up. Then ONE reconcile, with no `replace_peers` so the new sessions survive,
   brings the device to the caught-up set and removes any peer revoked meanwhile.
-- **The edge dials first.** Every 30 s and at shutdown, each peer's endpoint as `get=1` reports it
+- **The edge dials first.** Every 30 s (never at shutdown, see below), each peer's endpoint as `get=1` reports it
   is saved to `qits.edge.wireguard.endpoints-file` (`/work/.wireguard/endpoints`, on the private
   volume). The boot set gives each saved peer its `endpoint=` and `persistent_keepalive_interval=25`.
   wireguard-go sends a keepalive the moment that turns on, so the handshake starts from this side in
   one round trip. The reconcile turns the keepalive off again.
-- **A short refused tail.** See *Redeploys*: a 2 s linger, and DNS that answers through it.
+- **A short refused tail.** See *Redeploys*: a 2 s linger.
+
+**Nothing new runs in the shutdown.** On the first roll that shut down on this code (2026.1129.104426
+to 2026.1129.142236), the old process did not exit by itself: about 77 s from the stop signal to its
+successor's start, against 24 to 30 s before, with the 1 m grace period as the bound. The tunnel was
+dark for 78 s. The two shutdown-side changes, saving the endpoints in `LivePeers.stop` and closing
+`TunnelDns` after the linger, were reverted. The endpoints are saved only by the 30 s timer, and DNS
+closes in its old place, before the linger.
 
 **The edge announces itself.** Once `wg0` took its startup set and the tunnel DNS knows the public
 address, `PrivateEdgeAnnouncer` publishes `PrivateEdgeAnnounced` — `application`
@@ -927,8 +934,7 @@ take it out of the ingress balancer, so nothing new reaches it. What happens to 
   lost its last 639 KB that way. The budget is 9m30s + 10s, still under the 10m grace. **The
   private edge lingers 2 s** (qits-2818). By the linger its HTTP server is closed, while `wg0` still
   carries the peers, so every connect to `100.96.0.1` in it is refused at once. Those 10 s were the
-  `Connection refused` of every edge release. `TunnelDns` closes after the linger, not before it,
-  so `100.96.0.1:53` keeps answering rather than returning port unreachable.
+  `Connection refused` of every edge release.
 - **An upstream being replaced is retried once.** A bodyless GET or HEAD whose upstream connection
   broke before any response head — a pooled connection the draining upstream closed, a refused or
   timed-out connect — is sent once more on a fresh connection (`UpstreamRetry`), then answered 502

@@ -59,7 +59,9 @@ import org.jboss.logging.Logger;
  * stays DOWN until the catch-up as before. Then ONE reconcile, with no {@code replace_peers} so the
  * boot handshakes' sessions survive, brings the device to the caught-up set and turns the
  * keepalives off. A peer revoked in the seconds between the two processes is served until that
- * reconcile. The endpoints are saved every {@link #RESEND} and at shutdown.
+ * reconcile. The endpoints are saved every {@link #RESEND}, and not at shutdown: the
+ * 2026.1129.142236 roll held the old process past its grace period with that save and a late DNS
+ * close in its shutdown.
  *
  * <p>One INFO line per applied change, {@code wireguard peer added: <name> <tunnelIp>} or {@code
  * wireguard peer removed: <name> <tunnelIp> (<reason>)}. A key is never logged.
@@ -170,9 +172,6 @@ public class LivePeers {
       resender = null;
       schedule.shutdownNow();
     }
-    // The device is still up: wireguard-go outlives this process' shutdown, so what it says now is
-    // where every peer was a moment ago, which is what the successor dials.
-    saveEndpoints();
   }
 
   /**

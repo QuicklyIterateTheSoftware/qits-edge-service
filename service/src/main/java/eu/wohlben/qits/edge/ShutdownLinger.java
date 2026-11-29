@@ -27,9 +27,8 @@ import org.jboss.logging.Logger;
  * quarkus.shutdown.timeout} for it. Only then comes {@code doStop()}, whose {@code
  * StartupContext.close()} runs the shutdown task ArC registered to fire this event. So this
  * observer runs after "All HTTP requests complete" (or after the timeout gave up), never during the
- * drain. Nearly the latest priority, so every other {@code ShutdownEvent} observer has done its
- * cleanup first. The one exception is {@code TunnelDns.stop}, at the latest, so the tunnel's DNS
- * answers through the linger (qits-2818).
+ * drain. The latest priority so every other {@code ShutdownEvent} observer has done its cleanup
+ * first.
  */
 @ApplicationScoped
 public class ShutdownLinger {
@@ -38,7 +37,7 @@ public class ShutdownLinger {
 
   @Inject EdgeConfig config;
 
-  void lingering(@Observes @Priority(Integer.MAX_VALUE - 1) ShutdownEvent event) {
+  void lingering(@Observes @Priority(Integer.MAX_VALUE) ShutdownEvent event) {
     linger(config.shutdown().linger());
   }
 
