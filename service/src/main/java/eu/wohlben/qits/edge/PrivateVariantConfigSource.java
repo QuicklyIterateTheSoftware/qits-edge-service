@@ -58,8 +58,10 @@ import org.eclipse.microprofile.config.spi.ConfigSource;
  * {@code qits.edge.acme.enabled=false} and {@code qits.edge.dns.records.enabled=false}, because it
  * is never a writer (qits-2784), and {@code qits.edge.dns.service-alias}, its own wire alias, which
  * {@code TunnelDns} resolves to the swarm VIP it answers routed names with, so a caller survives
- * the task it asked being replaced. The source is one class answering per variant rather than two,
- * because the two maps differ in a handful of lines and must not drift apart in the others.
+ * the task it asked being replaced. Since qits-2816 it also dials qits-certificates' two doors by
+ * wire alias, because it is the resolver edge and a private name resolves for it to the tunnel
+ * address. The source is one class answering per variant rather than two, because the two maps
+ * differ in a handful of lines and must not drift apart in the others.
  */
 public class PrivateVariantConfigSource implements ConfigSource {
 
@@ -107,6 +109,12 @@ public class PrivateVariantConfigSource implements ConfigSource {
     // the internal alias is the right address here. The public edge states no url and never
     // fetches.
     values.put("qits.edge.routes.url", "http://${QITS_ENVIRONMENT:dev}-qits-deployments:8080");
+    // qits-trust-core's two pollers, ON for the edges on qits-private alone (qits-2816). The public
+    // edge turns both off in application.properties: it sits on qits-net, where no private host is
+    // reachable, and qits-certificates is private (qits-2746). Its one consumer, the Hetzner path
+    // by certificate (HetznerAccess), is the writer's, and the writer is this edge.
+    values.put("qits.trust.enabled", "true");
+    values.put("qits.workload-certificate.enabled", "true");
     values.put("quarkus.http.port", "80");
     values.put("quarkus.http.ssl-port", "443");
     // The public edge's own TLS settings, QUARKUS_TLS_KEY_STORE_PEM_ACME_CERT/_KEY and
@@ -146,6 +154,20 @@ public class PrivateVariantConfigSource implements ConfigSource {
     overlay.put(
         "qits.edge.dns.service-alias",
         "${QITS_ENVIRONMENT:dev}-${QITS_APPLICATION:qits-edge-overlay}");
+    // qits-certificates BY ITS WIRE ALIAS (qits-2816), as qits.edge.routes.url names the deployer.
+    // This edge is the resolver every other container on qits-private asks, so the public name it
+    // would dial resolves for it through its container's resolver, i.e. public DNS, to 100.96.0.1:
+    // the tunnel address, which exists only in qits-edge-private's netns, and the connect times
+    // out. The alias is the hop this edge's own router takes to that upstream for every other
+    // caller, and qits-certificates validates the bearer itself. The private edge keeps the public
+    // names, because 100.96.0.1 is its own wg0. Any other private host this edge ever dials goes
+    // the same way; idp, qits-events and qits-observability are public and stay on their names.
+    overlay.put(
+        "qits.trust.anchors-url",
+        "http://${QITS_ENVIRONMENT:dev}-qits-certificates:8080/certificates/api/anchors");
+    overlay.put(
+        "qits.workload-certificate.url",
+        "http://${QITS_ENVIRONMENT:dev}-qits-certificates:8080/certificates/api/workload-certificates");
     OVERLAY = Collections.unmodifiableMap(overlay);
   }
 

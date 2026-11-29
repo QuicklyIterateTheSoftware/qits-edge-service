@@ -7,7 +7,8 @@
 # shared qits-edge-letsencrypt volume is renewed by that edge alone; this one serves it.
 #
 # Revert: only if qits-egress goes public again (its `exposure: private` deleted) is this edge the
-# writer again, and then restore the route below in the same change:
+# writer again, and then restore the route below in the same change, and turn qits.trust.enabled and
+# qits.workload-certificate.enabled back on in application.properties (qits-2816):
 #
 #   routes:
 #     - name: hetzner

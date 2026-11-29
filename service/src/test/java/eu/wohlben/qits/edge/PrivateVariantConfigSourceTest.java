@@ -38,6 +38,12 @@ class PrivateVariantConfigSourceTest {
         "http://${QITS_ENVIRONMENT:dev}-qits-deployments:8080",
         source.getValue("qits.edge.routes.url"),
         "the private edge fetches its route table from the deployer at start (qits-2174)");
+    assertEquals("true", source.getValue("qits.trust.enabled"), "the writer polls the anchors");
+    assertEquals("true", source.getValue("qits.workload-certificate.enabled"));
+    assertNull(
+        source.getValue("qits.trust.anchors-url"),
+        "qits-trust-core's public name: 100.96.0.1 is this edge's own wg0 (qits-2816)");
+    assertNull(source.getValue("qits.workload-certificate.url"));
     assertEquals("80", source.getValue("quarkus.http.port"));
     assertEquals("443", source.getValue("quarkus.http.ssl-port"));
     assertEquals(
@@ -53,7 +59,7 @@ class PrivateVariantConfigSourceTest {
         "stop-first: the drain is downtime, so it is bounded short (qits-2223)");
     assertNull(
         source.getValue("qits.edge.shutdown.linger"), "the linger keeps application.properties'");
-    assertEquals(16, source.getPropertyNames().size());
+    assertEquals(18, source.getPropertyNames().size());
     assertEquals(source.getPropertyNames(), source.getProperties().keySet());
     assertNull(source.getValue("qits.edge.domain"), "anything else keeps its default");
     assertNull(
@@ -226,6 +232,15 @@ class PrivateVariantConfigSourceTest {
         "http://${QITS_ENVIRONMENT:dev}-qits-deployments:8080",
         source.getValue("qits.edge.routes.url"),
         "it fetches the private table at start, as the private edge does");
+    // qits-2816: never the public name, which resolves for the resolver edge to the tunnel address.
+    assertEquals("true", source.getValue("qits.trust.enabled"));
+    assertEquals("true", source.getValue("qits.workload-certificate.enabled"));
+    assertEquals(
+        "http://${QITS_ENVIRONMENT:dev}-qits-certificates:8080/certificates/api/anchors",
+        source.getValue("qits.trust.anchors-url"));
+    assertEquals(
+        "http://${QITS_ENVIRONMENT:dev}-qits-certificates:8080/certificates/api/workload-certificates",
+        source.getValue("qits.workload-certificate.url"));
     assertEquals("80", source.getValue("quarkus.http.port"));
     assertEquals("443", source.getValue("quarkus.http.ssl-port"));
     assertEquals(
@@ -241,7 +256,7 @@ class PrivateVariantConfigSourceTest {
     assertEquals(
         "${QITS_ENVIRONMENT:dev}-${QITS_APPLICATION:qits-edge-overlay}",
         source.getValue("qits.edge.dns.service-alias"));
-    assertEquals(17, source.getPropertyNames().size());
+    assertEquals(21, source.getPropertyNames().size());
     assertEquals(source.getPropertyNames(), source.getProperties().keySet());
     assertNull(
         new PrivateVariantConfigSource(() -> "private").getValue("qits.edge.dns.service-alias"),
@@ -270,6 +285,40 @@ class PrivateVariantConfigSourceTest {
         "prod-qits-edge-overlay", config.getValue("qits.edge.dns.service-alias", String.class));
     assertEquals("9m30s", config.getRawValue("quarkus.shutdown.timeout"));
     assertEquals("10s", config.getRawValue("qits.edge.shutdown.linger"));
+  }
+
+  @Test
+  void theTrustPollersAreOnlyOnForTheEdgesOnQitsPrivate() {
+    // qits-2816: application.properties turns both off for the public edge, which cannot reach the
+    // private qits-certificates; the variant source turns them back on and, for the overlay edge,
+    // names qits-certificates by its wire alias.
+    Map<String, String> applicationProperties =
+        Map.of("qits.trust.enabled", "false", "qits.workload-certificate.enabled", "false");
+    for (String variant : new String[] {null, "private", "overlay"}) {
+      SmallRyeConfig config =
+          new SmallRyeConfigBuilder()
+              .addDefaultInterceptors()
+              .withProfile("prod")
+              .withSources(
+                  new PropertiesConfigSource(applicationProperties, "application.properties", 250))
+              .withSources(new EnvConfigSource(Map.of("QITS_ENVIRONMENT", "prod"), 300))
+              .withSources(new PrivateVariantConfigSource(() -> variant))
+              .build();
+      boolean on = variant != null;
+      assertEquals(on, config.getValue("qits.trust.enabled", Boolean.class), variant);
+      assertEquals(
+          on, config.getValue("qits.workload-certificate.enabled", Boolean.class), variant);
+      if ("overlay".equals(variant)) {
+        assertEquals(
+            "http://prod-qits-certificates:8080/certificates/api/anchors",
+            config.getValue("qits.trust.anchors-url", String.class));
+        assertEquals(
+            "http://prod-qits-certificates:8080/certificates/api/workload-certificates",
+            config.getValue("qits.workload-certificate.url", String.class));
+      } else {
+        assertTrue(config.getOptionalValue("qits.trust.anchors-url", String.class).isEmpty());
+      }
+    }
   }
 
   @Test
