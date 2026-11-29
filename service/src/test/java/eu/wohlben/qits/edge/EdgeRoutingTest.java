@@ -2061,6 +2061,48 @@ class EdgeRoutingTest {
   }
 
   @Test
+  void aPlatformLabelIsServedFromCodeUntilTheTableWithdrawsItAsPrivate() {
+    // qits-2747, qits-2829: `registry` is a code label, so it is served with no word from the
+    // table (the bootstrap's seed edge pushes through it before anything is published).
+    assertEquals(
+        "registry-dev",
+        client().get("registry.dev.acme.example.com", "/v2/", token()).line("upstream"));
+
+    // Once the deployer says qits-artifacts is private, the public edge stops answering it from
+    // code and the name is misdirected, as every private app's is.
+    Instant at = Instant.now();
+    seed.deploy(privateArtifacts(at));
+    EdgeClient.Answer misdirected = client().get("registry.dev.acme.example.com", "/v2/", token());
+    assertEquals(421, misdirected.status(), misdirected.body());
+    assertTrue(
+        misdirected.body().startsWith("`registry` is served only by the private edge"),
+        misdirected.body());
+    assertEquals(
+        421,
+        client().get("registry.dev.acme.example.com", "/token", token()).status(),
+        "the docker realm too: the private edge answers it");
+    assertEquals(
+        "registry-prod",
+        client().get("registry.prod.acme.example.com", "/v2/", token()).line("upstream"),
+        "withdrawals are per environment");
+  }
+
+  /** qits-artifacts withdrawn to the private edge in dev, its host `registry`. */
+  private JsonObject privateArtifacts(Instant at) {
+    Upstream upstream = upstream("qits.edge.apps.registry.hosts.dev");
+    return new JsonObject()
+        .put("applicationName", "qits-artifacts")
+        .put("environmentName", "dev")
+        .put("browserHost", "registry")
+        .put("exposure", "private")
+        .put(
+            "endpoints",
+            new io.vertx.core.json.JsonArray()
+                .add(endpoint("/artifacts", upstream))
+                .add(endpoint("/v2", upstream)));
+  }
+
+  @Test
   void aMisdirectedNameOnHttp2IsAnswered421WithNoConnectionHeader() {
     // HTTP/2 carries no Connection header (RFC 9113 §8.2.2); the 421 is followed by a graceful
     // GOAWAY instead (qits-2794), which MisdirectedConnectionsTest proves on the wire.

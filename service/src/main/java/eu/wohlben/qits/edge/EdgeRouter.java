@@ -652,6 +652,13 @@ public class EdgeRouter {
       unreadable(request, named);
       return;
     }
+    if (ready
+        && platformLabelWithdrawnToPrivateEdge(named, config.exposure(), routes::withdrawnHosts)) {
+      // A platform label the deployer has moved to the private edge (qits-2747, qits-2829): the
+      // code label stops at the table's word, so the name is misdirected like any private app's.
+      misdirected(rc, named);
+      return;
+    }
     // Before a table is loaded a platform label is answered from code alone, as if nothing had
     // been published (qits-1403). Every other name is joined on the served table.
     Target target = ready ? target(named) : new Target(named, null);
@@ -1668,6 +1675,28 @@ public class EdgeRouter {
    * @param withdrawn environment to its withdrawals by application — {@link
    *     EdgeRoutes#withdrawnHosts}
    */
+  /**
+   * Whether {@code named} is a {@link PlatformApps} label that the loaded table withdraws from this
+   * public edge as {@code private} (qits-2747, qits-2829).
+   *
+   * <p><b>A code label follows the deployer's exposure.</b> {@code registry} and {@code idp} are
+   * served from code so a public edge with no table yet still answers them: the bootstrap's seed
+   * edge pushes and pulls every seed image through {@code registry.qits.<domain>} before the
+   * deployer has published anything. Once a table says the application is private, though, the
+   * public edge would dial an alias that no longer resolves on qits-net. So the table's withdrawal
+   * wins, and the name is the {@code 421} every private app's name is. {@link HostRecords} already
+   * gives a private withdrawal the tunnel address over the label's public CNAME.
+   */
+  static boolean platformLabelWithdrawnToPrivateEdge(
+      HostEnvironments.Route named,
+      ExposureClass exposure,
+      Function<String, Map<String, EdgeRoutes.Withdrawn>> withdrawn) {
+    if (exposure != ExposureClass.PUBLIC || !named.toApp() || !PlatformApps.contains(named.app())) {
+      return false;
+    }
+    return privatelyWithdrawn(named.environment(), named.app(), withdrawn);
+  }
+
   static boolean withdrawnToPrivateEdge(
       HostEnvironments.Route named,
       ExposureClass exposure,
@@ -1675,14 +1704,22 @@ public class EdgeRouter {
     if (exposure != ExposureClass.PUBLIC || named.unknownApp() == null) {
       return false;
     }
-    Map<String, EdgeRoutes.Withdrawn> absent = withdrawn.apply(named.environment());
+    return privatelyWithdrawn(named.environment(), named.unknownApp(), withdrawn);
+  }
+
+  /** Whether {@code environment}'s withdrawals name {@code label} as a private host. */
+  private static boolean privatelyWithdrawn(
+      String environment,
+      String label,
+      Function<String, Map<String, EdgeRoutes.Withdrawn>> withdrawn) {
+    Map<String, EdgeRoutes.Withdrawn> absent = withdrawn.apply(environment);
     if (absent == null) {
       return false;
     }
     for (EdgeRoutes.Withdrawn entry : absent.values()) {
       if (entry != null
           && entry.host() != null
-          && entry.host().equalsIgnoreCase(named.unknownApp())
+          && entry.host().equalsIgnoreCase(label)
           && "private".equals(entry.exposure())) {
         return true;
       }
@@ -1766,7 +1803,7 @@ public class EdgeRouter {
    * as {@link #unknownAppBody} does — it is the first label of a {@code Host} header.
    */
   static String misdirectedBody(HostEnvironments.Route named) {
-    String label = named.unknownApp();
+    String label = named.unknownApp() != null ? named.unknownApp() : named.app();
     return (label != null && HostEnvironments.isLabel(label)
             ? "`" + label + "`"
             : "That first label")

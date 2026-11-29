@@ -494,6 +494,37 @@ class HostRecordsTest {
   }
 
   @Test
+  void aPlatformLabelWithdrawnAsPrivateGetsTheTunnelAddressNotACname() {
+    // qits-2747, qits-2829: a code label follows the deployer's exposure in DNS too.
+    Map<String, Boolean> projects = new LinkedHashMap<>();
+    projects.put("qits", false);
+    HostRecords.Plan plan =
+        HostRecords.plan(
+            "wohlben.eu",
+            List.of("dev"),
+            "dev",
+            projects,
+            environment -> HostRecords.publicHosts(List.of()),
+            environment ->
+                Map.of(
+                    "qits-idp", new EdgeRoutes.Withdrawn("idp", "private"),
+                    "qits-artifacts", new EdgeRoutes.Withdrawn("registry", "private")),
+            List.of(NODE_IP),
+            Optional.of(TUNNEL),
+            ignored -> {});
+    Set<String> cnames =
+        plan.cnames().stream().map(HostRecords.Want::name).collect(Collectors.toSet());
+    assertFalse(cnames.contains("idp.qits"), cnames.toString());
+    assertFalse(cnames.contains("registry.qits"), cnames.toString());
+    assertTrue(
+        plan.privates()
+            .contains(new HostRecords.Want("idp.qits", "A", List.of(TUNNEL), "private")));
+    assertTrue(
+        plan.privates()
+            .contains(new HostRecords.Want("registry.qits", "A", List.of(TUNNEL), "private")));
+  }
+
+  @Test
   void theDesiredSetHasACnamePerPlatformAppInEveryServedEnvironment() {
     Map<String, List<String>> table = Map.of("dev", List.of("ci", "registry"));
     Map<String, Boolean> projects = new LinkedHashMap<>();
