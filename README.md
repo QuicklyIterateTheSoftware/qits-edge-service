@@ -406,6 +406,7 @@ Without the variable it is empty and the edge is the public one, unchanged.
 | `quarkus.tls.key-store.pem.acme.cert` / `.key` | `/work/.letsencrypt/current/lets-encrypt.crt` / `.key` |
 | `quarkus.tls.reload-period` | `1m` — follows the public edge's renewals |
 | `quarkus.shutdown.timeout` | `30s` — stop-first, so the drain is downtime for every private name; the public edge's 9m30s is for a start-first update (qits-2223) |
+| `qits.edge.shutdown.linger` | `2s` — a connect to `100.96.0.1` during the linger is refused, so it is kept short; the public and overlay edges keep 10s (qits-2818) |
 
 The TLS keys are the public edge's own deployment settings (`QUARKUS_TLS_KEY_STORE_PEM_ACME_CERT`,
 `…_KEY`, `QUARKUS_TLS_RELOAD_PERIOD`) in dotted form: the default TLS configuration's PEM pair named
@@ -495,6 +496,23 @@ its `/32` to add, `public_key` + `remove=true` to remove — logged at INFO as `
 operation that is not answered `errno=0` is a WARN and readiness DOWN, and the full set is resent
 every 30 s until it is taken. The peer log names a caller from the same live set. The public edge
 keeps the same rows and applies nothing. The static-peers file of qits-1976 is gone.
+
+**A redeploy hands the tunnel over itself** (qits-2818). The edge updates stop-first, so a restart
+leaves no session on the new task's `wg0`. Waiting for the catch-up and then for every peer's 15 s
+no-reply timer kept the tunnel dark for about 36 s on qits-edge-service-rr-213, which broke every
+tunnel-node build in flight. Three things shorten that:
+
+- **The stored set at boot.** As soon as the device took its key, it gets the active rows the
+  predecessor left in `edge_wireguard_peer`, tombstones respected, logged as `wg0 boot peers set
+  from the stored projection: <n> peers, <m> dialled at their saved endpoint`. Readiness still
+  waits for the catch-up. Then ONE reconcile, with no `replace_peers` so the new sessions survive,
+  brings the device to the caught-up set and removes any peer revoked meanwhile.
+- **The edge dials first.** Every 30 s and at shutdown, each peer's endpoint as `get=1` reports it
+  is saved to `qits.edge.wireguard.endpoints-file` (`/work/.wireguard/endpoints`, on the private
+  volume). The boot set gives each saved peer its `endpoint=` and `persistent_keepalive_interval=25`.
+  wireguard-go sends a keepalive the moment that turns on, so the handshake starts from this side in
+  one round trip. The reconcile turns the keepalive off again.
+- **A short refused tail.** See *Redeploys*: a 2 s linger, and DNS that answers through it.
 
 **The edge announces itself.** Once `wg0` took its startup set and the tunnel DNS knows the public
 address, `PrivateEdgeAnnouncer` publishes `PrivateEdgeAnnounced` — `application`
@@ -901,11 +919,16 @@ take it out of the ingress balancer, so nothing new reaches it. What happens to 
   budget.** The private edge updates stop-first, so nothing serves its names while it drains: it
   drains for `30s` at most (`PrivateVariantConfigSource`) inside a `stop_grace_period: 1m`, and a
   longer transfer through it is cut by a redeploy — accepted, against the 9m51s outage a stuck
-  drain cost (qits-2223).
+  drain cost (qits-2223). Quarkus keeps serving new requests through the drain (with `Connection:
+  close`), so on the private edge the drain is not yet the outage.
 - **Then it lingers.** After the drain the process waits `qits.edge.shutdown.linger=10s` before
   exiting (`ShutdownLinger`): a response Quarkus calls complete may still sit in the kernel's send
   buffer, and exiting at once lets swarm tear down the network namespace under it — a 201 MB jar
-  lost its last 639 KB that way. The budget is 9m30s + 10s, still under the 10m grace.
+  lost its last 639 KB that way. The budget is 9m30s + 10s, still under the 10m grace. **The
+  private edge lingers 2 s** (qits-2818). By the linger its HTTP server is closed, while `wg0` still
+  carries the peers, so every connect to `100.96.0.1` in it is refused at once. Those 10 s were the
+  `Connection refused` of every edge release. `TunnelDns` closes after the linger, not before it,
+  so `100.96.0.1:53` keeps answering rather than returning port unreachable.
 - **An upstream being replaced is retried once.** A bodyless GET or HEAD whose upstream connection
   broke before any response head — a pooled connection the draining upstream closed, a refused or
   timed-out connect — is sent once more on a fresh connection (`UpstreamRetry`), then answered 502

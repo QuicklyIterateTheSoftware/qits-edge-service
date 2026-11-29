@@ -51,6 +51,13 @@ public interface WireguardConfig {
   @WithDefault("/work/.wireguard/private.key")
   String keyFile();
 
+  /**
+   * Where each peer's last endpoint is kept between processes (qits-2818), on the private volume
+   * beside the key, so a redeployed edge can start the handshakes itself.
+   */
+  @WithDefault("/work/.wireguard/endpoints")
+  String endpointsFile();
+
   /** wireguard-go's UAPI socket, chowned to this process' uid by the init helper. */
   @WithDefault("/var/run/wireguard/wg0.sock")
   String uapiSocket();

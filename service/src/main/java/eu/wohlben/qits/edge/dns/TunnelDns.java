@@ -44,6 +44,7 @@ import io.netty.util.concurrent.DefaultThreadFactory;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
@@ -424,7 +425,13 @@ public class TunnelDns {
     return new Forwarder(zone, upstreams, config.upstreamTimeout());
   }
 
-  void stop(@Observes ShutdownEvent ignored) {
+  /**
+   * The sockets close LAST, after {@code ShutdownLinger} (qits-2818): on the private edge nothing
+   * else answers 100.96.0.1:53 until the stop-first successor is up. A closed socket answers port
+   * unreachable, which turns a lookup into an immediate failure. One that still answers keeps the
+   * resolver on the right address.
+   */
+  void stop(@Observes @Priority(Integer.MAX_VALUE) ShutdownEvent ignored) {
     ScheduledExecutorService schedule = refresher;
     if (schedule != null) {
       refresher = null;

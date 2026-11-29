@@ -57,9 +57,11 @@ class PrivateVariantConfigSourceTest {
         "30s",
         source.getValue("quarkus.shutdown.timeout"),
         "stop-first: the drain is downtime, so it is bounded short (qits-2223)");
-    assertNull(
-        source.getValue("qits.edge.shutdown.linger"), "the linger keeps application.properties'");
-    assertEquals(18, source.getPropertyNames().size());
+    assertEquals(
+        "2s",
+        source.getValue("qits.edge.shutdown.linger"),
+        "stop-first: the linger refuses every tunnel connect, so it is short (qits-2818)");
+    assertEquals(19, source.getPropertyNames().size());
     assertEquals(source.getPropertyNames(), source.getProperties().keySet());
     assertNull(source.getValue("qits.edge.domain"), "anything else keeps its default");
     assertNull(
@@ -117,7 +119,7 @@ class PrivateVariantConfigSourceTest {
   }
 
   @Test
-  void onlyThePrivateVariantShortensTheDrain() {
+  void onlyThePrivateVariantShortensTheDrainAndTheLinger() {
     // qits-2223: the public edge's 9m30s stands without the variant; the private one answers 30s.
     for (String variant : new String[] {null, "private"}) {
       SmallRyeConfig config =
@@ -136,7 +138,10 @@ class PrivateVariantConfigSourceTest {
           variant == null ? "9m30s" : "30s",
           config.getRawValue("quarkus.shutdown.timeout"),
           String.valueOf(variant));
-      assertEquals("10s", config.getRawValue("qits.edge.shutdown.linger"), String.valueOf(variant));
+      assertEquals(
+          variant == null ? "10s" : "2s",
+          config.getRawValue("qits.edge.shutdown.linger"),
+          String.valueOf(variant));
     }
   }
 
