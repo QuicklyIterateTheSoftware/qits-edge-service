@@ -350,8 +350,8 @@ tunnel DNS, is unchanged.
 **The platform app labels are public-edge code.** On a private edge `registry`
 and `idp` are ordinary unknown names — a 404 unless a private or `both` deployment publishes one —
 and the qits-1403 exception that answers them with no table does not apply: the private edge
-is off `qits-net` (qits-2174) and dials qits-events and idp by their PUBLIC names, over the apex the
-public edge routes, and never waits for itself.
+is off `qits-net` (qits-2174) and dials qits-events and idp by their wire aliases on `qits-private`
+(qits-2739, qits-2829), so it never waits for itself.
 
 **The listener allow-list.** `qits.edge.listen.allowed-local-cidrs` lists the LOCAL addresses a
 connection may arrive on — the interface it reached, not the caller. Empty, the default, accepts
@@ -396,9 +396,9 @@ QITS_EDGE_ACME_EMAIL`, read from qits-edge's own settings.
 
 **`qits-private` alone, not `qits-net` too** (owner ruling, epic qits-2174): nothing private and
 nothing a private service uses sits on `qits-net`. `qits-private` is an attachable overlay without
-`--internal`, so egress still works through `docker_gwbridge`; idp, qits-events and
-qits-observability are dialled by their PUBLIC names rather than the internal `<env>-qits-<app>:8080`
-alias (see `PrivateVariantConfigSource` below), and this application's own databases live on the
+`--internal`, so egress still works through `docker_gwbridge`; idp and qits-events are dialled by
+their `<env>-qits-<app>:8080` aliases on `qits-private` (qits-2829, qits-2739) and qits-observability
+by its PUBLIC name (see `PrivateVariantConfigSource` below), and this application's own databases live on the
 private Postgres, `qits-oci-postgresql-private`, moved there by qits-deployments when the exposure
 changed (qits-2175).
 
@@ -421,7 +421,7 @@ Without the variable it is empty and the edge is the public one, unchanged.
 | `qits.edge.listen.allowed-local-cidrs` | `100.96.0.0/24,10.231.0.0/20` |
 | `qits.edge.acme.enabled` | `false` — it orders nothing, it serves the public edge's certificate |
 | `qits.edge.idp.dial-url` | `http://<env>-qits-idp:8080/idp` — idp by its wire alias on `qits-private` (qits-2829), which resolves while idp is `both` or private. Its public name would be the private edge itself once idp is private, and the private edge serves idp only with a route table, whose fetch needs an idp token: a cold start of both private edges would wait for itself |
-| `qits.events.url` | `https://events.qits.<domain>` — qits-events' public name, same reason |
+| `qits.events.url` | `http://<env>-qits-events:8080` — qits-events by its wire alias on `qits-private` (qits-2739), which resolves while qits-events is `both` or private. Its public name would be the private edge itself once qits-events is private |
 | `qits.observability.url` | `https://observability.qits.<domain>` — qits-observability's public name, same reason; `qits.telemetry.endpoint` derives from this key, so the exporter follows it there too, now carrying the `qits` oidc client's bearer (qits-2188) |
 | `qits.edge.routes.url` | `http://<env>-qits-deployments:8080` — where it fetches its route table at start; both are on `qits-private` (qits-2174, see *The pushed route table*) |
 | `qits.trust.enabled` / `qits.workload-certificate.enabled` | `true` / `true` — qits-trust-core's anchors poller and workload certificate, which `application.properties` turns off for the public edge: it sits on `qits-net`, where the private qits-certificates is out of reach (qits-2816) |
@@ -595,7 +595,7 @@ variant; the overlay's values are the private table above but for these:
 | `qits.edge.listen.allowed-local-cidrs` | `10.231.0.0/20` — the overlay alone |
 | `quarkus.shutdown.timeout` | not stated: `application.properties`' 9m30s stands, start-first makes a long drain free; `stop_grace_period: 10m` covers it and the 10s linger |
 | `qits.edge.dns.service-alias` | `<env>-<QITS_APPLICATION>`, `dev-qits-edge-overlay` — its own wire alias, see below |
-| `qits.trust.anchors-url` / `qits.workload-certificate.url` | `http://<env>-qits-certificates:8080/certificates/api/anchors` / `…/workload-certificates` — qits-certificates by its wire alias (qits-2816). This edge is the resolver every container on `qits-private` asks, so the public name resolves for it through public DNS to `100.96.0.1`, the tunnel address, which only qits-edge-private holds. Every other private host it dials goes by alias too (`qits.edge.routes.url`); idp, qits-events and qits-observability are public |
+| `qits.trust.anchors-url` / `qits.workload-certificate.url` | `http://<env>-qits-certificates:8080/certificates/api/anchors` / `…/workload-certificates` — qits-certificates by its wire alias (qits-2816). This edge is the resolver every container on `qits-private` asks, so the public name resolves for it through public DNS to `100.96.0.1`, the tunnel address, which only qits-edge-private holds. Every other private host it dials goes by alias too (`qits.edge.routes.url`), and so do idp and qits-events (qits-2829, qits-2739); qits-observability is public |
 
 The entrypoint brings `wg0` up for `private` alone, so `overlay` starts as the public edge does.
 

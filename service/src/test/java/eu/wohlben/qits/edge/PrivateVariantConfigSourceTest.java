@@ -35,7 +35,10 @@ class PrivateVariantConfigSourceTest {
         "http://${QITS_ENVIRONMENT:dev}-qits-idp:8080/idp",
         source.getValue("qits.edge.idp.dial-url"),
         "idp by its wire alias on qits-private (qits-2829)");
-    assertEquals("https://events.qits.${QITS_DOMAIN}", source.getValue("qits.events.url"));
+    assertEquals(
+        "http://${QITS_ENVIRONMENT:dev}-qits-events:8080",
+        source.getValue("qits.events.url"),
+        "qits-events by its wire alias on qits-private (qits-2739)");
     assertEquals(
         "https://observability.qits.${QITS_DOMAIN}", source.getValue("qits.observability.url"));
     assertEquals(
@@ -173,8 +176,9 @@ class PrivateVariantConfigSourceTest {
         privateConfig.getValue("qits.edge.idp.dial-url", String.class),
         "idp by its wire alias, not its public name (qits-2829)");
     assertEquals(
-        "https://events.qits.example.test",
-        privateConfig.getValue("qits.events.url", String.class));
+        "http://dev-qits-events:8080",
+        privateConfig.getValue("qits.events.url", String.class),
+        "qits-events by its wire alias, not its public name (qits-2739)");
     assertEquals(
         "https://observability.qits.example.test",
         privateConfig.getValue("qits.observability.url", String.class));
@@ -238,7 +242,10 @@ class PrivateVariantConfigSourceTest {
         "http://${QITS_ENVIRONMENT:dev}-qits-idp:8080/idp",
         source.getValue("qits.edge.idp.dial-url"),
         "idp by its wire alias on qits-private (qits-2829)");
-    assertEquals("https://events.qits.${QITS_DOMAIN}", source.getValue("qits.events.url"));
+    assertEquals(
+        "http://${QITS_ENVIRONMENT:dev}-qits-events:8080",
+        source.getValue("qits.events.url"),
+        "qits-events by its wire alias on qits-private (qits-2739)");
     assertEquals(
         "https://observability.qits.${QITS_DOMAIN}", source.getValue("qits.observability.url"));
     assertEquals(

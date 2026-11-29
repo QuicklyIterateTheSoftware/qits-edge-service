@@ -24,8 +24,8 @@ application: qits-edge-overlay
 image: qits-edge
 
 # QITS-PRIVATE ALONE, like qits-edge-private and for the same owner rule (epic qits-2174): this edge
-# serves only that overlay, and dials idp, qits-events and observability by their public names
-# (PrivateVariantConfigSource). Its databases live on the private Postgres. The listener closes every
+# serves only that overlay, and dials idp and qits-events by their wire aliases (qits-2829,
+# qits-2739) and observability by its public name (PrivateVariantConfigSource). Its databases live on the private Postgres. The listener closes every
 # connection whose local address is outside 10.231.0.0/20 (qits-private), loopback aside. No `host:`
 # and no routes, so no edge serves a vhost for this application itself.
 exposure: private
