@@ -25,6 +25,13 @@
             <version>${acme4j.version}</version>
         </dependency>
         <dependency>
+            <!-- eu.wohlben.qits.id.Ids.newId(): the generation dir and scratch symlink names
+                 (qits-2910). One class, no transitive dependency of its own. -->
+            <groupId>eu.wohlben.qits</groupId>
+            <artifactId>qits-id-core</artifactId>
+            <version>${qits.id-core.version}</version>
+        </dependency>
+        <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
         </dependency>

@@ -1,5 +1,6 @@
 package eu.wohlben.qits.edge.acme;
 
+import eu.wohlben.qits.id.Ids;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
@@ -15,7 +16,6 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.stream.Collectors;
 import org.shredzone.acme4j.util.KeyPairUtils;
 
@@ -55,7 +55,7 @@ public final class PemCertificateStore {
   public void install(KeyPair keyPair, String certificatePem) throws Exception {
     verifyMatches(keyPair, certificatePem);
     Files.createDirectories(root.resolve("versions"));
-    String generation = Instant.now().toEpochMilli() + "-" + UUID.randomUUID();
+    String generation = Instant.now().toEpochMilli() + "-" + Ids.newId();
     Path directory = root.resolve("versions").resolve(generation);
     Files.createDirectory(directory);
 
@@ -69,7 +69,7 @@ public final class PemCertificateStore {
     setPermissions(key, "rw-r-----");
     setPermissions(certificate, "rw-r--r--");
 
-    Path next = root.resolve(".current-" + UUID.randomUUID());
+    Path next = root.resolve(".current-" + Ids.newId());
     Files.createSymbolicLink(next, root.relativize(directory));
     move(next, root.resolve("current"));
   }

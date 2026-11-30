@@ -70,7 +70,7 @@
              checks that every state golden-masters/index.json records has its @State callback on
              ConsumerPactVerificationTest. Released out of libs/qits-integrations-quarkus, like
              qits-userflows and qits-service-mock above. -->
-        <qits.arch-rules.version>2026.1113.14706</qits.arch-rules.version>
+        <qits.arch-rules.version>2026.1130.202517</qits.arch-rules.version>
         <!-- pact-jvm's JUnit 5 provider, for contracts/ConsumerPactVerificationTest: the version every
              provider on the estate verifies with, so a consumer's pact is read the same way. -->
         <pact.version>4.7.5</pact.version>
@@ -221,6 +221,13 @@
             <groupId>eu.wohlben.qits</groupId>
             <artifactId>qits-trust-core</artifactId>
             <version>${qits.trust-core.version}</version>
+        </dependency>
+        <dependency>
+            <!-- eu.wohlben.qits.id.Ids.newId(): the v7 id generator every minted id now uses
+                 (qits-2910). One class, no transitive dependency of its own. -->
+            <groupId>eu.wohlben.qits</groupId>
+            <artifactId>qits-id-core</artifactId>
+            <version>${qits.id-core.version}</version>
         </dependency>
         <dependency>
             <!-- The private edge's tunnel DNS responder (TunnelDns, epic qits-1976): netty's DNS

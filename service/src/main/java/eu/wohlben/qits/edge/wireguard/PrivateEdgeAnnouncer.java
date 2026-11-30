@@ -5,6 +5,7 @@ import eu.wohlben.qits.edge.EdgeRouter;
 import eu.wohlben.qits.edge.WireguardConfig;
 import eu.wohlben.qits.edge.dns.TunnelDnsConfig;
 import eu.wohlben.qits.eventstream.QitsEventBus;
+import eu.wohlben.qits.id.Ids;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -12,7 +13,6 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.time.Clock;
-import java.util.UUID;
 import java.util.function.Consumer;
 import org.jboss.logging.Logger;
 
@@ -184,7 +184,7 @@ public class PrivateEdgeAnnouncer {
     }
     PrivateEdgeAnnounced event =
         new PrivateEdgeAnnounced(
-            UUID.randomUUID(),
+            Ids.newId(),
             settings.application(),
             publicKey,
             publicAddress.getHostAddress(),

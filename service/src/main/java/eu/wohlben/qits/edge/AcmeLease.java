@@ -1,5 +1,6 @@
 package eu.wohlben.qits.edge;
 
+import eu.wohlben.qits.id.Ids;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.io.IOException;
@@ -15,7 +16,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
-import java.util.UUID;
 import javax.sql.DataSource;
 import org.jboss.logging.Logger;
 
@@ -96,7 +96,7 @@ public class AcmeLease {
   private final Path file;
   private final Clock clock;
   private final String edge;
-  private final String owner = UUID.randomUUID().toString();
+  private final String owner = Ids.newId().toString();
 
   @Inject
   AcmeLease(@io.quarkus.agroal.DataSource("edge") DataSource dataSource, AcmeConfig acme) {
@@ -229,7 +229,7 @@ public class AcmeLease {
   }
 
   private static DatabaseLease database(DataSource dataSource) {
-    String owner = UUID.randomUUID().toString();
+    String owner = Ids.newId().toString();
     return new DatabaseLease() {
       @Override
       public boolean acquire(Duration duration) throws Exception {

@@ -1,10 +1,10 @@
 package eu.wohlben.qits.edge.telemetry;
 
+import eu.wohlben.qits.id.Ids;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
-import java.util.UUID;
 
 /**
  * The public edge's own OTLP export batches, held until the private edge pulls them (qits-2774).
@@ -33,7 +33,7 @@ public final class TelemetryBuffer {
 
   private final long capBytes;
 
-  private final String epoch = UUID.randomUUID().toString();
+  private final String epoch = Ids.newId().toString();
 
   private final Deque<Batch> held = new ArrayDeque<>();
 

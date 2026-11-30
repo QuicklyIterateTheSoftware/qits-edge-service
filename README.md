@@ -1552,6 +1552,10 @@ alias resolves only on the service's own networks, so the writer follows egress:
   edge's database lease and then the **volume lease** `acme/lease` (`AcmeLease`, `CREATE_NEW`, a
   stale one taken over by an atomic rename, 30 min), and reads the renewal decision again under it,
   so an overlap orders once. The log line names the edge that installed the certificate.
+
+  New ids are UUIDv7: mint them with `eu.wohlben.qits.id.Ids.newId()` — `AcmeLease`'s lease owner,
+  `PemCertificateStore`'s generation dir and `TelemetryBuffer`'s epoch all do. `UUID.randomUUID()`
+  only for secrets, nonces or kept prefixes, under `@RandomUuid` (qits-2910).
 - **One plan.** The private edge plans host records from the **public** route table, fetched each
   pass from `GET ${qits.edge.routes.url}/deployments/api/edge-routes/public`, so an overlap writes
   the same RRsets. A fetch that fails or is refused makes the pass a seed pass: it writes, and
