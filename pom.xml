@@ -37,7 +37,7 @@
              transitive dependency of its own, used by both acme (PemCertificateStore) and
              service (AcmeLease, PrivateEdgeAnnouncer, TelemetryBuffer) — pinned here, shared,
              like qits.http-core.version above. -->
-        <qits.id-core.version>2026.1130.202517</qits.id-core.version>
+        <qits.id-core.version>2026.1130.221817</qits.id-core.version>
         <qits.maven.repository.url>https://registry.qits.wohlben.eu/artifacts/maven/maven</qits.maven.repository.url>
         <zonky.embedded-postgres.version>2.2.2</zonky.embedded-postgres.version>
         <zonky.postgres-binaries.version>18.6.0</zonky.postgres-binaries.version>
