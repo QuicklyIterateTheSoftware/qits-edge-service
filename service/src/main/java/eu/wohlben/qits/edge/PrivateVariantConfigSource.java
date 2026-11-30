@@ -46,10 +46,8 @@ import org.eclipse.microprofile.config.spi.ConfigSource;
  * so there is no successor while it drains, and every second of the drain is downtime for every
  * private name and the tunnel itself — a stuck drain made one redeploy 9m51s of it. The bound is a
  * runtime key, so this source overrides it. A long transfer through the private edge is cut at 30s
- * by a redeploy; that is accepted. The linger is 2s rather than {@code application.properties}' 10s
- * (qits-2818): the HTTP server is closed by then while wg0 still carries the peers, so a connect in
- * the linger is refused. {@code stop_grace_period: 1m} in {@code
- * .config/qits/deployments.private.yml} covers both.
+ * by a redeploy; that is accepted. The linger, {@code qits.edge.shutdown.linger=10s}, is kept, and
+ * {@code stop_grace_period: 1m} in {@code .config/qits/deployments.private.yml} covers both.
  *
  * <p><b>The overlay variant, {@code QITS_VARIANT=overlay}</b> (qits-2304): qits-edge-overlay, the
  * edge that serves {@code qits-private} alone — DNS and HTTP for the containers on that overlay —
@@ -171,13 +169,8 @@ public class PrivateVariantConfigSource implements ConfigSource {
     values.put("quarkus.tls.key-store.pem.acme.key", "/work/.letsencrypt/current/lets-encrypt.key");
     values.put("quarkus.tls.reload-period", "1m");
     // Stop-first: no successor serves while this drains, so the drain is pure downtime (qits-2223).
-    // 30s + the 2s linger stays under deployments.private.yml's 1m stop_grace_period.
+    // 30s + the 10s linger stays under deployments.private.yml's 1m stop_grace_period.
     values.put("quarkus.shutdown.timeout", "30s");
-    // The linger, 2s rather than application.properties' 10s (qits-2818). The HTTP server is closed
-    // by then while wg0 still carries the peers, so every connect to 100.96.0.1 in the linger is
-    // REFUSED at once. That was the "Connection refused" of every edge release. A flush over the
-    // tunnel needs well under 2s.
-    values.put("qits.edge.shutdown.linger", "2s");
     VALUES = Collections.unmodifiableMap(values);
 
     Map<String, String> overlay = new LinkedHashMap<>(values);
@@ -197,8 +190,6 @@ public class PrivateVariantConfigSource implements ConfigSource {
     // Start-first: application.properties' 9m30s drain stands, and deployments.overlay.yml's 10m
     // stop_grace_period covers it and the 10s linger, as the public edge's does.
     overlay.remove("quarkus.shutdown.timeout");
-    // The VIP has moved to the successor before this task lingers, so the 10s refuse nothing.
-    overlay.remove("qits.edge.shutdown.linger");
     // Its own wire alias on qits-private, `<env>-<application>` as the deployer composes it:
     // resolved
     // through this container's resolver, it is the service's VIP, which outlives every task behind

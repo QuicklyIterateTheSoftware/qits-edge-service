@@ -45,9 +45,8 @@ publish_mode: host
 
 # STOP-FIRST, because a host-mode port has one binder: under the default start-first the successor
 # task sits Pending while the predecessor holds 47812/udp, and a one-node swarm deadlocks — measured
-# on qits-platform-mirror's 2026.813.163303 deploy (see deployments.yml). The tunnel is dark from the
-# end of the drain until the successor holds its peers. qits-2818 keeps that short: a 2s linger, the
-# stored peers set at boot, and each peer dialled at its saved endpoint (README, *Redeploys*).
+# on qits-platform-mirror's 2026.813.163303 deploy (see deployments.yml). A tunnel restart is seconds
+# of peers retransmitting their handshake.
 update_order: stop-first
 
 # wireguard-go needs NET_ADMIN to create the TUN and configure wg0. Only the root init helper and
@@ -85,7 +84,6 @@ inherit_settings: QITS_EDGE_DNS_NODE_ADDRESS, QITS_EDGE_ACME_EMAIL
 # NOT the public edge's ten minutes (qits-2223). Stop-first means no successor while this task drains,
 # so the drain is downtime for every private name and the tunnel: a stuck drain under the inherited
 # 9m30s bound once made a redeploy 9m51s of it. PrivateVariantConfigSource bounds the drain at 30s
-# (quarkus.shutdown.timeout); the 2s linger follows (qits-2818: a connect in the linger is refused, so
-# it is short), so 32s < 1m and the process always exits on its own. A long transfer through the
-# private edge is cut by a redeploy — accepted.
+# (quarkus.shutdown.timeout); the 10s linger follows, so 40s < 1m and the process always exits on its
+# own. A long transfer through the private edge is cut by a redeploy — accepted.
 stop_grace_period: 1m

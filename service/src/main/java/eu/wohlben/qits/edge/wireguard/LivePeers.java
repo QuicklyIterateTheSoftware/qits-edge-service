@@ -49,20 +49,6 @@ import org.jboss.logging.Logger;
  * is false: the rows are kept and this set is held in memory, so a public edge that is made private
  * has nothing to learn, and no UAPI socket is ever dialled.
  *
- * <p><b>The stored set at boot, then a reconcile</b> (qits-2818). The private edge updates
- * stop-first, so no tunnel exists between the predecessor's exit and this set. Waiting for the
- * epoch rebuild through qits-events would keep it dark for that long as well. So as soon as the
- * device took its key, it is given the active rows the predecessor left in {@code
- * edge_wireguard_peer}. They are revocation tombstones included, so a peer revoked before the
- * predecessor stopped stays out. Each peer whose endpoint was saved ({@link SavedEndpoints}) gets
- * that endpoint and a {@link #BOOT_KEEPALIVE} keepalive, so this device dials it at once. Readiness
- * stays DOWN until the catch-up as before. Then ONE reconcile, with no {@code replace_peers} so the
- * boot handshakes' sessions survive, brings the device to the caught-up set and turns the
- * keepalives off. A peer revoked in the seconds between the two processes is served until that
- * reconcile. The endpoints are saved every {@link #RESEND}, and not at shutdown: the
- * 2026.1129.142236 roll held the old process past its grace period with that save and a late DNS
- * close in its shutdown.
- *
  * <p>One INFO line per applied change, {@code wireguard peer added: <name> <tunnelIp>} or {@code
  * wireguard peer removed: <name> <tunnelIp> (<reason>)}. A key is never logged.
  */
@@ -71,11 +57,8 @@ public class LivePeers {
 
   static final String CATCHING_UP = "peers not caught up";
 
-  /** How often a failed device is given the full set again, and the endpoints are saved. */
+  /** How often a failed device is given the full set again. */
   static final Duration RESEND = Duration.ofSeconds(30);
-
-  /** The keepalive the boot set turns on for a peer with a saved endpoint, in seconds. */
-  static final int BOOT_KEEPALIVE = 25;
 
   private static final Logger LOG = Logger.getLogger(LivePeers.class);
 
@@ -92,12 +75,6 @@ public class LivePeers {
   private boolean enabled;
 
   private Path socket;
-
-  /** Where the endpoints are saved between processes; null saves and loads nothing. */
-  private Path endpointsFile;
-
-  /** The boot set the device holds until the catch-up reconciles it; null when none was taken. */
-  private List<WireguardPeers.Peer> bootSet;
 
   private List<WireguardPeers.Peer> statedPeers = List.of();
 
@@ -122,14 +99,8 @@ public class LivePeers {
 
   /** An enabled set over {@code socket}, for a test: no CDI, no bootstrap, no resend timer. */
   LivePeers(Path socket, List<WireguardPeers.Peer> statedPeers) {
-    this(socket, statedPeers, null);
-  }
-
-  /** As above, with the endpoints saved to and loaded from {@code endpointsFile}. */
-  LivePeers(Path socket, List<WireguardPeers.Peer> statedPeers, Path endpointsFile) {
     this.enabled = true;
     this.socket = socket;
-    this.endpointsFile = endpointsFile;
     this.statedPeers = List.copyOf(statedPeers);
     this.current = merged();
   }
@@ -138,23 +109,15 @@ public class LivePeers {
     synchronized (this) {
       enabled = config.enabled();
       socket = Path.of(config.uapiSocket());
-      endpointsFile = Path.of(config.endpointsFile());
       statedPeers = stated.peers();
       load(rows.rows());
-      sendBootSet();
     }
     if (enabled) {
       ScheduledExecutorService schedule =
           Executors.newSingleThreadScheduledExecutor(
               new DefaultThreadFactory("edge-wireguard-peers-resend", true));
       schedule.scheduleWithFixedDelay(
-          () -> {
-            resendIfFailed();
-            saveEndpoints();
-          },
-          RESEND.toSeconds(),
-          RESEND.toSeconds(),
-          TimeUnit.SECONDS);
+          this::resendIfFailed, RESEND.toSeconds(), RESEND.toSeconds(), TimeUnit.SECONDS);
       resender = schedule;
     }
     beginCatchUp(edge.catchup().required());
@@ -178,68 +141,6 @@ public class LivePeers {
     if (schedule != null) {
       resender = null;
       schedule.shutdownNow();
-    }
-  }
-
-  /**
-   * Each peer's endpoint as the device sees it, merged over the saved ones of peers still served,
-   * written to {@link #endpointsFile}. Nothing when off, unconfigured or unanswered.
-   */
-  synchronized void saveEndpoints() {
-    if (!enabled || endpointsFile == null || privateKey == null) {
-      return;
-    }
-    String answer;
-    try {
-      // The answer carries the private key: only the endpoints are read from it.
-      answer = Uapi.exchange(socket, Uapi.GET);
-    } catch (IOException failed) {
-      LOG.debugf("wireguard endpoints not saved: get=1 failed: %s", failed.getMessage());
-      return;
-    }
-    if (Uapi.errno(answer) != 0) {
-      return;
-    }
-    Set<String> served = keys(current);
-    Map<String, String> endpoints = new LinkedHashMap<>();
-    SavedEndpoints.load(endpointsFile)
-        .forEach(
-            (key, endpoint) -> {
-              if (served.contains(key)) {
-                endpoints.put(key, endpoint);
-              }
-            });
-    Uapi.endpoints(answer)
-        .forEach(
-            (key, endpoint) -> {
-              if (served.contains(key)) {
-                endpoints.put(key, endpoint);
-              }
-            });
-    SavedEndpoints.save(endpointsFile, endpoints);
-  }
-
-  /**
-   * The stored set, before the catch-up (see the class comment): once, when the device took its key
-   * and the rows are loaded, whichever comes second. Nothing when there is no peer to serve.
-   */
-  private void sendBootSet() {
-    if (!enabled || caughtUp || bootSet != null || privateKey == null) {
-      return;
-    }
-    List<WireguardPeers.Peer> peers = merged();
-    if (peers.isEmpty()) {
-      return;
-    }
-    Map<String, String> endpoints = SavedEndpoints.load(endpointsFile);
-    String request = Uapi.bootRequest(privateKey, listenPort, peers, endpoints, BOOT_KEEPALIVE);
-    if (send(request, "the stored peer set")) {
-      bootSet = peers;
-      long dialled = peers.stream().filter(p -> endpoints.containsKey(p.publicKey())).count();
-      LOG.infof(
-          "%s boot peers set from the stored projection: %d peers, %d dialled at their saved"
-              + " endpoint; the caught-up set follows",
-          WireguardDevice.INTERFACE, peers.size(), dialled);
     }
   }
 
@@ -297,11 +198,7 @@ public class LivePeers {
   synchronized void markCaughtUp() {
     caughtUp = true;
     if (enabled) {
-      if (bootSet != null && failure == null) {
-        reconcileBootSet();
-      } else {
-        sendFullSet();
-      }
+      sendFullSet();
     }
   }
 
@@ -314,8 +211,6 @@ public class LivePeers {
     this.listenPort = listenPort;
     if (enabled && caughtUp) {
       sendFullSet();
-    } else {
-      sendBootSet();
     }
   }
 
@@ -404,28 +299,6 @@ public class LivePeers {
           WireguardDevice.INTERFACE,
           peers.size(),
           peers.stream().map(p -> printable(p.name()) + " " + ip(p)).toList());
-    }
-  }
-
-  /**
-   * The caught-up set over the boot set, keeping its sessions: the peers the boot set held and the
-   * caught-up set does not are removed, the rest restated. Not taken, the full set follows on the
-   * next {@link #RESEND}.
-   */
-  private void reconcileBootSet() {
-    List<WireguardPeers.Peer> peers = merged();
-    Set<String> served = keys(peers);
-    List<WireguardPeers.Peer> gone =
-        bootSet.stream().filter(p -> !served.contains(p.publicKey())).toList();
-    bootSet = null;
-    if (send(Uapi.reconcileRequest(peers, gone), "the caught-up peer set")) {
-      failure = null;
-      LOG.infof(
-          "%s peers set: %d peers %s, over the boot set (%d removed, its sessions kept)",
-          WireguardDevice.INTERFACE,
-          peers.size(),
-          peers.stream().map(p -> printable(p.name()) + " " + ip(p)).toList(),
-          gone.size());
     }
   }
 
