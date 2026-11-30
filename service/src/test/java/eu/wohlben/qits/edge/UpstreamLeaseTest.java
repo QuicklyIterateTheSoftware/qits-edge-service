@@ -177,7 +177,7 @@ class UpstreamLeaseTest {
               + lease.workspaceId();
         };
     assertEquals(
-        "GET|/projects/mcp|203.0.113.7|agent/1|ws-42",
+        "GET|/projects/mcp|203.0.113.7 (x-forwarded-for, client-supplied)|agent/1|ws-42",
         ask(
             "/projects/mcp?workspaceId=ws-42&token=secret",
             Map.of("X-Forwarded-For", " 203.0.113.7 , 10.0.0.1", "User-Agent", "agent/1")),

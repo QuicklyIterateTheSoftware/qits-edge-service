@@ -383,6 +383,50 @@ UP without checking, and so does the overlay edge (qits-2304): it is private but
 tunnel (`qits.edge.wireguard.enabled=false`), declares no `sysctls`, and its inherited
 `ip_forward=1` is every other `qits-private` container's.
 
+### The client address: what each edge can see (qits-2797)
+
+**The public edge does not know who is calling.** It publishes with `publish_mode: ingress`, and the
+swarm routing mesh SNATs every connection onto the ingress network's gateway: the socket's peer is
+`10.0.0.2` for every client on the internet, the platform's own callers included. `X-Forwarded-For`
+does not fill the gap. The edge sets it only when it is absent, so it is whatever the client chose
+to send. Every diagnostic line therefore says exactly that (`ClientAddress`):
+
+    answered 421 (misdirected to this edge): GET /x on githost.qits.example via HTTP/2, …; peer 10.0.0.2 (swarm ingress, not the client), x-forwarded-for 203.0.113.7 (client-supplied); …
+
+An upstream-pool lease's `client` is labelled the same way: `203.0.113.7 (x-forwarded-for,
+client-supplied)`, or `10.0.0.2 (swarm ingress, not the client)`. A peer is labelled as the ingress
+when it is inside docker's default ingress network, `10.0.0.0/24`.
+
+**This is accepted, not an oversight** (decision on qits-2797, 2026-11-30). Nothing reads the
+address: no service trusts `X-Forwarded-For`, and nothing rate-limits or allow-lists by address. The
+public edge routes no application any more (qits-2737); what reaches it is scanners, 421s and the
+deployer's own pushes. The ways to see the real address all cost something that diagnostics do not
+justify:
+
+- **Host-mode publishing** brings back stop-first: a public outage on every edge release.
+- **A layer-4 front writing PROXY v2**, which `quarkus.http.proxy.use-proxy-protocol` would read, is
+  a new component. In swarm it holds a host port, so it is stop-first itself. On the host it is a
+  service outside the deploy model, and it needs a firewall rule so nobody outside can forge the
+  header.
+
+**The real-address fix rides epic qits-2826**: the long-lived L4 holder planned there for the tunnel
+takes the public 443 too, with PROXY v2 to start-first edges. It is revisited when qits-2749
+(onboarding) needs per-address audit or limits.
+
+**The private edge does know.**
+
+- **Tunnel peers** reach it with their real tunnel address, named in the peer log above.
+- **Their internet address** is logged once per change on `eu.wohlben.qits.edge.peer.endpoint`
+  (`PeerEndpoints`, every 10 s from the device's `get=1`, never per request and nothing at shutdown):
+
+      wireguard peer endpoint: ws-proof 100.96.0.10 at 203.0.113.7:51820 (was none)
+
+- **Containers on `qits-private`** that dial an edge's VIP are SNATed by swarm's VIP load balancer
+  too. Both `qits-edge-private` and `qits-edge-overlay` log them as one address (`10.231.0.26`,
+  `peer=overlay`). Dialled at the task address, the real container address shows. They are platform
+  services identified by bearer or workload certificate, and `endpoint_mode: dnsrr` would cost the
+  resolver VIP and the overlay edge's start-first hand-over, so this stays as it is.
+
 ## The private edge
 
 `qits-edge-private` is a second application from this same image and release:
@@ -759,7 +803,9 @@ answered, its status and its body (no bearer is ever logged) and is retried on t
 - **Adds `X-Forwarded-For` / `-Host` / `-Proto`, only when absent.** The edge is not always the
   outermost hop: a TLS terminator in front of it is the only thing that can tell the truth about
   `https`, so overwriting would replace a true value with a false one. Consequently **nothing may
-  make a trust decision on these three**; they are diagnostics and link generation.
+  make a trust decision on these three**; they are diagnostics and link generation. On the public
+  edge the socket behind `X-Forwarded-For` is the swarm ingress, never the client (see *The client
+  address* above).
 - **Corrects the SPA cache header.** Every service serves its SPA with the Quarkus static default,
   `Cache-Control: public, immutable, max-age=86400`. That is right only where the name changes with
   the content, so `EdgeCacheControl` rewrites it to `no-cache` on every path whose filename is not
@@ -827,7 +873,8 @@ answered, its status and its body (no bearer is ever logged) and is retried on t
   counts open connections per origin (`host:port`, what Vert.x pools by) and counts each one down
   when its Netty channel closes — the one close signal that survives any change of handler on that
   channel. Every connection the pool grants is *leased* to the exchange it carries — method, path
-  without query, inbound client (first `X-Forwarded-For` hop, else the peer), `User-Agent`, the
+  without query, inbound client (first `X-Forwarded-For` hop marked client-supplied, else the peer,
+  marked when it is the swarm ingress), `User-Agent`, the
   `workspaceId` query parameter, and the trace id — until the upstream response ends, the exchange
   fails, or the channel closes; an idle pooled connection has no lease. A check every 60 s logs one
   WARN per pool and origin that spent more than 30 s of the interval at max, or where any

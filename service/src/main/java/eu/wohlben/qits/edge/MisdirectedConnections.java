@@ -41,10 +41,11 @@ import org.jboss.logging.Logger;
  * edges alike: the rule does not depend on the case. HTTP/1.x is left exactly as it was.
  *
  * <p><b>One INFO line per 421</b>, naming whatever identity the request already carries: the peer
- * and the first {@code X-Forwarded-For} hop (on the public edge the peer is the swarm ingress — the
- * real address is qits-2797), the {@code User-Agent}, the trace id, the HTTP version, what happens
- * to the connection, and on the edge's own 421 the principal {@link EdgeRouter} resolved. A later
- * 421 on a connection already shutting down is only a DEBUG line.
+ * and the {@code X-Forwarded-For} header, labelled by {@link ClientAddress} (on the public edge the
+ * peer is the swarm ingress, and the header is only the client's claim, qits-2797), the {@code
+ * User-Agent}, the trace id, the HTTP version, what happens to the connection, and on the edge's
+ * own 421 the principal {@link EdgeRouter} resolved. A later 421 on a connection already shutting
+ * down is only a DEBUG line.
  */
 @ApplicationScoped
 public class MisdirectedConnections {
@@ -133,8 +134,8 @@ public class MisdirectedConnections {
         clean(authority(request)),
         version(request.version()),
         fate,
-        peer == null ? "-" : clean(peer.host()),
-        forwarded == null ? "" : ", x-forwarded-for " + clean(forwarded),
+        peer == null || peer.host() == null ? "-" : ClientAddress.peer(clean(peer.host())),
+        forwarded == null ? "" : ", x-forwarded-for " + ClientAddress.forwarded(clean(forwarded)),
         quoted(request.getHeader(HttpHeaders.USER_AGENT)),
         traceId == null ? "-" : traceId,
         principal == null ? "-" : clean(principal.toString()));

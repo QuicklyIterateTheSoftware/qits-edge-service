@@ -75,6 +75,12 @@ health_path: /q/health/live
 #
 # What ingress does NOT change is exposure: swarm's publish syntax has no host-IP field in either
 # mode, so this still binds 0.0.0.0. Scoping is a host firewall's job, not this file's.
+#
+# WHAT IT COSTS: THE CLIENT'S ADDRESS (qits-2797). The mesh SNATs every connection, so this edge sees
+# the ingress gateway (10.0.0.2) for every client on the internet, and its logs say so. Accepted:
+# nothing reads the address. Host mode would show it but brings stop-first back. The fix, a layer-4
+# front writing PROXY v2, rides the long-lived L4 holder of epic qits-2826 (README, "The client
+# address").
 publish_mode: ingress
 
 # TEN MINUTES BETWEEN SIGTERM AND SIGKILL, where the deployer's default is thirty seconds (qits-1170).

@@ -14,7 +14,9 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * WireGuard's cross-platform UAPI, the text protocol wireguard-go serves on {@code
@@ -113,6 +115,32 @@ final class Uapi {
       }
       return answer.toString(StandardCharsets.US_ASCII);
     }
+  }
+
+  /**
+   * Each peer's endpoint in a {@code get=1} answer, by its public key in base64 (as {@link
+   * WireguardPeers.Peer#publicKey} spells it): {@code ip:port}, or {@code [ip6]:port}. A peer that
+   * never sent a handshake has no endpoint and is absent. The answer also carries the device's
+   * private key, which this never reads.
+   */
+  static Map<String, String> endpoints(String answer) {
+    Map<String, String> endpoints = new LinkedHashMap<>();
+    String peer = null;
+    for (String line : answer.split("\n")) {
+      if (line.startsWith("public_key=")) {
+        try {
+          peer = Base64.getEncoder().encodeToString(HEX.parseHex(line.substring(11).strip()));
+        } catch (IllegalArgumentException unreadable) {
+          peer = null;
+        }
+      } else if (peer != null && line.startsWith("endpoint=")) {
+        String endpoint = line.substring(9).strip();
+        if (!endpoint.isEmpty()) {
+          endpoints.put(peer, endpoint);
+        }
+      }
+    }
+    return endpoints;
   }
 
   /** The value of the last {@code key=} line of {@code answer}, or null. */

@@ -4,7 +4,6 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanContext;
 import io.vertx.core.http.HttpHeaders;
 import io.vertx.core.http.HttpServerRequest;
-import io.vertx.core.net.SocketAddress;
 import java.util.Locale;
 
 /**
@@ -22,14 +21,17 @@ import java.util.Locale;
  *
  * <p><b>Everything here is diagnostics, and nothing here is a credential.</b> {@code client} is the
  * first {@code X-Forwarded-For} entry when the request carried one — which a direct client can
- * supply itself, exactly as {@link EdgeHeaders} says of the header — and the socket's own peer
- * otherwise. The path is read WITHOUT its query string, because a query is where a token in a URL
- * would be; {@code workspaceId} is the one query parameter lifted out, because it is how an agent's
- * stream says whose it is. No header beyond {@code User-Agent} is kept.
+ * supply itself, exactly as {@link EdgeHeaders} says of the header, so it is marked {@code
+ * (x-forwarded-for, client-supplied)} — and the socket's own peer otherwise, marked as the swarm
+ * ingress when it is one (qits-2797, {@link ClientAddress}). The path is read WITHOUT its query
+ * string, because a query is where a token in a URL would be; {@code workspaceId} is the one query
+ * parameter lifted out, because it is how an agent's stream says whose it is. No header beyond
+ * {@code User-Agent} is kept.
  *
  * @param method the inbound method, e.g. {@code GET}
  * @param path the inbound path, without its query string
- * @param client the first {@code X-Forwarded-For} entry, else the peer's host; null when neither
+ * @param client the first {@code X-Forwarded-For} entry, else the peer's host, each labelled; null
+ *     when neither
  * @param userAgent the inbound {@code User-Agent}, or null
  * @param workspaceId the inbound {@code workspaceId} query parameter, or null
  * @param traceId the trace this exchange belongs to — see {@link #traceId} — or null
@@ -63,18 +65,20 @@ record UpstreamLease(
     }
   }
 
-  /** The first {@code X-Forwarded-For} hop, else the socket's peer. Diagnostics only. */
+  /**
+   * The first {@code X-Forwarded-For} hop, marked as the client's claim, else the socket's peer,
+   * marked when it is the swarm ingress. Diagnostics only.
+   */
   static String client(HttpServerRequest request) {
     String forwarded = request.getHeader(EdgeHeaders.FOR);
     if (forwarded != null) {
       int comma = forwarded.indexOf(',');
       String first = (comma < 0 ? forwarded : forwarded.substring(0, comma)).strip();
       if (!first.isEmpty()) {
-        return first;
+        return first + " (x-forwarded-for, client-supplied)";
       }
     }
-    SocketAddress peer = request.remoteAddress();
-    return peer == null ? null : peer.host();
+    return ClientAddress.peer(request.remoteAddress());
   }
 
   private static String workspaceId(HttpServerRequest request) {

@@ -268,7 +268,10 @@ class MisdirectedConnectionsTest {
     assertTrue(
         line.startsWith("answered 421 (misdirected to this edge): GET /421-principal"), line);
     assertTrue(line.contains("via HTTP/2, connection GOAWAY sent"), line);
-    assertTrue(line.contains("peer 127.0.0.1, x-forwarded-for 203.0.113.7, 10.0.0.2"), line);
+    assertTrue(
+        line.contains("peer 127.0.0.1, x-forwarded-for 203.0.113.7, 10.0.0.2 (client-supplied)"),
+        "the header is marked as the client's claim, and a loopback peer is not the ingress: "
+            + line);
     assertTrue(line.contains("user-agent \"Java-http-client/25 ?x?\""), "laundered: " + line);
     assertTrue(line.contains("trace 0af7651916cd43dd8448eb211c80319c"), line);
     assertTrue(line.endsWith("principal sub=tok-agent azp=dev-qits-maintenance"), line);
