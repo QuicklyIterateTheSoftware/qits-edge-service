@@ -65,7 +65,7 @@
              upgrade, none of which canned JSON can do, so they are eu.wohlben.qits.edge.StoryUpstream
              (a Vert.x recorder in the test JVM). See that class for the four reasons, one per
              story. Released out of libs/qits-integrations-quarkus. -->
-        <qits.service-mock.version>2026.1106.507</qits.service-mock.version>
+        <qits.service-mock.version>2026.1130.221817</qits.service-mock.version>
         <!-- The platform's shared rules (test scope only), qits-1754: ProviderStateCoverageTest
              checks that every state golden-masters/index.json records has its @State callback on
              ConsumerPactVerificationTest. Released out of libs/qits-integrations-quarkus, like
