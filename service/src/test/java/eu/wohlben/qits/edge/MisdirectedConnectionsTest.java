@@ -141,11 +141,21 @@ class MisdirectedConnectionsTest {
     int port = serve(false);
     HttpClient client = h2c(1);
     AtomicInteger connections = new AtomicInteger();
+    // Completed once the client has retired the connection, not merely seen the frame (qits-2902).
+    // Vert.x calls goAwayHandler first and evicts the connection from its pool only after it
+    // returns, in the same event-loop task. Completing from that handler woke the test, whose next
+    // request could take the connection before the eviction, and Netty then refused stream 5
+    // locally, past the GOAWAY's Last-Stream-ID 3: about one run in four. Completing from a task
+    // queued on the connection's own context runs after the eviction, so that is the condition the
+    // test waits on.
     CompletableFuture<Long> goAway = new CompletableFuture<>();
     client.connectionHandler(
         connection -> {
           connections.incrementAndGet();
-          connection.goAwayHandler(frame -> goAway.complete(frame.getErrorCode()));
+          connection.goAwayHandler(
+              frame ->
+                  Vertx.currentContext()
+                      .runOnContext(retired -> goAway.complete(frame.getErrorCode())));
         });
 
     String before = body(client, port, "a.qits.example", "/port");
