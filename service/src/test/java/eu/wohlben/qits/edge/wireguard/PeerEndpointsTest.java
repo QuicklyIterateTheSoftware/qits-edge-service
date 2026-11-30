@@ -3,10 +3,12 @@ package eu.wohlben.qits.edge.wireguard;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import eu.wohlben.qits.edge.WireguardPeers;
 import java.net.InetAddress;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -106,6 +108,43 @@ class PeerEndpointsTest {
       assertEquals(List.of(), endpoints.poll(), "a refused get");
       uapi.reply = request -> answer("203.0.113.7:51820", null);
       assertTrue(endpoints.poll().get(0).endsWith("(was none)"));
+    }
+  }
+
+  @Test
+  void shutdownCancelsThePollerAndNothingDialsTheDeviceAfterIt(@TempDir Path dir) throws Exception {
+    Path socket = dir.resolve("wg0.sock");
+    List<WireguardPeers.Peer> peers = peers();
+    try (WireguardDeviceTest.FakeUapi uapi =
+        new WireguardDeviceTest.FakeUapi(socket, request -> answer("203.0.113.7:51820", null))) {
+      PeerEndpoints endpoints = new PeerEndpoints(socket, () -> peers);
+      endpoints.schedule(Duration.ofMillis(20));
+      assertTrue(endpoints.polling());
+      long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+      while (uapi.requests.size() < 2) {
+        if (System.nanoTime() > deadline) {
+          fail("the poller never asked the device");
+        }
+        Thread.sleep(10);
+      }
+
+      long before = System.nanoTime();
+      endpoints.stopping(null);
+      assertTrue(
+          System.nanoTime() - before < Duration.ofMillis(500).toNanos(),
+          "the first shutdown pass never waits on the poller");
+      assertFalse(endpoints.polling(), "cancelled at the first shutdown pass");
+
+      Thread.sleep(100);
+      int asked = uapi.requests.size();
+      Thread.sleep(200);
+      assertEquals(asked, uapi.requests.size(), "no ask after the cancel");
+      assertEquals(List.of(), endpoints.poll(), "an ask after the cancel does not dial");
+      assertEquals(asked, uapi.requests.size());
+
+      endpoints.stopped(null);
+      endpoints.schedule(Duration.ofMillis(20));
+      assertFalse(endpoints.polling(), "a stopped poller is never started again");
     }
   }
 }

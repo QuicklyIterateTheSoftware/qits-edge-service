@@ -3,6 +3,7 @@ package eu.wohlben.qits.edge.wireguard;
 import eu.wohlben.qits.edge.WireguardConfig;
 import eu.wohlben.qits.edge.WireguardPeers;
 import io.netty.util.concurrent.DefaultThreadFactory;
+import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -42,9 +43,14 @@ import org.jboss.logging.Logger;
  * DEBUG line and the next one tries again. The answer also carries the device's private key, which
  * is never read or kept: only the endpoints are parsed out of it ({@link Uapi#endpoints}).
  *
- * <p><b>Nothing at shutdown.</b> The poller is a daemon thread stopped at {@link ShutdownEvent},
- * with no last ask: the private edge's shutdown path is left exactly as qits-2818's revert restored
- * it. Off wherever {@code qits.edge.wireguard.enabled} is false (the public and overlay edges).
+ * <p><b>Stopped before anything else at shutdown, and never a last ask.</b> What held qits-2818's
+ * old tasks past their grace period is not known, and a UAPI ask at shutdown is a prime suspect
+ * (d5bf30d asked {@code get=1} every 30 s and once more at stop). So the poller is cancelled on
+ * {@link ShutdownDelayInitiatedEvent}, Quarkus' first shutdown pass, before the HTTP drain and the
+ * linger, and again on {@link ShutdownEvent} in case that pass did not run. Cancelling never waits:
+ * {@code shutdownNow} interrupts an ask in flight, which closes its socket channel, and an ask that
+ * starts after the cancel returns at once without dialling. Off wherever {@code
+ * qits.edge.wireguard.enabled} is false (the public and overlay edges).
  */
 @ApplicationScoped
 public class PeerEndpoints {
@@ -70,6 +76,9 @@ public class PeerEndpoints {
 
   private volatile ScheduledExecutorService poller;
 
+  /** Set at the first shutdown pass; from then on nothing dials the device. */
+  private volatile boolean stopped;
+
   PeerEndpoints() {}
 
   /** Over {@code socket} with these peers, for a test: no CDI and no timer. */
@@ -84,20 +93,48 @@ public class PeerEndpoints {
     }
     socket = Path.of(config.uapiSocket());
     served = peers::peers;
+    schedule(INTERVAL);
+  }
+
+  /** Starts asking every {@code interval}, the first ask one interval from now. */
+  synchronized void schedule(Duration interval) {
+    if (stopped || poller != null) {
+      return;
+    }
     ScheduledExecutorService schedule =
         Executors.newSingleThreadScheduledExecutor(
             new DefaultThreadFactory("edge-wireguard-peer-endpoints", true));
     schedule.scheduleWithFixedDelay(
-        this::pollQuietly, INTERVAL.toSeconds(), INTERVAL.toSeconds(), TimeUnit.SECONDS);
+        this::pollQuietly, interval.toMillis(), interval.toMillis(), TimeUnit.MILLISECONDS);
     poller = schedule;
   }
 
-  void stop(@Observes ShutdownEvent ignored) {
-    ScheduledExecutorService schedule = poller;
-    if (schedule != null) {
+  /** Quarkus' first shutdown pass, before the drain and the linger: the poller goes first. */
+  void stopping(@Observes ShutdownDelayInitiatedEvent ignored) {
+    stop();
+  }
+
+  /** The last pass, in case the first did not run. Idempotent. */
+  void stopped(@Observes ShutdownEvent ignored) {
+    stop();
+  }
+
+  /** Cancels the poller without waiting for it, and keeps any later ask from dialling. */
+  void stop() {
+    stopped = true;
+    ScheduledExecutorService schedule;
+    synchronized (this) {
+      schedule = poller;
       poller = null;
+    }
+    if (schedule != null) {
       schedule.shutdownNow();
     }
+  }
+
+  /** Whether the poller is running, for a test. */
+  boolean polling() {
+    return poller != null;
   }
 
   private void pollQuietly() {
@@ -111,6 +148,9 @@ public class PeerEndpoints {
 
   /** One ask: the lines for every endpoint that changed since the last one. */
   List<String> poll() {
+    if (stopped) {
+      return List.of();
+    }
     String answer;
     try {
       answer = Uapi.exchange(socket, Uapi.GET);

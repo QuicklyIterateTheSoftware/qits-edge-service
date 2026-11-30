@@ -777,7 +777,10 @@ class EdgeRoutingTest {
       assertEquals("GET", held.getString("method"));
       assertEquals(StubGateways.SSE_HOLD_PATH, held.getString("path"), "no query string");
       assertEquals("ws-42", held.getString("workspaceId"));
-      assertEquals("203.0.113.7", held.getString("client"), "the first forwarded hop");
+      assertEquals(
+          "203.0.113.7 (x-forwarded-for, client-supplied)",
+          held.getString("client"),
+          "the first forwarded hop, marked as the client's claim");
       assertEquals("lease-test/1", held.getString("userAgent"));
       assertEquals(traceId, held.getString("traceId"));
       assertTrue(held.getLong("ageMs") >= 0, held.encode());
