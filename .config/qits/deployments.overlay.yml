@@ -42,9 +42,13 @@ resources: postgresql:edge:qits_edge_overlay, postgresql:eventstream:qits_edge_o
 # what say so — start-first keeps the predecessor serving for as long as that takes.
 health_cmd: curl -fsS http://localhost:80/q/health/ready || exit 1
 
-# THE MEMORY CEILING (qits-2986). The swarm service's --limit-memory; the native image sizes
-# its maximum heap at 80% of it, so it bounds heap and RSS together. Sized from the old
-# generation the service held on 2026-12-02; raise it if the service restarts on OOM.
+# THE MEMORY CEILING (qits-2986), the swarm service's --limit-memory. It is NOT what sizes the
+# heap: docker/entrypoint.sh caps this edge (QITS_VARIANT=overlay) at -Xmx192m and 128m of direct
+# memory — the public edge's pair, since it carries the overlay's DNS and HTTP but no tunnel and no
+# peer downloads. Left to itself the native image takes 80% of the limit for heap and as much again
+# for direct buffers. 192m + 128m + 192m of headroom for thread stacks, the image heap and native
+# allocations, which neither cap counts. Keep this above heap + direct, and change it with the pair
+# in the entrypoint.
 memory: 512m
 
 # NO publish_mode, NO publishes: nothing is published on the node. DNS (53, UDP and TCP), HTTP and
