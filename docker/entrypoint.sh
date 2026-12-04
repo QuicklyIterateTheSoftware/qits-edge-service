@@ -15,8 +15,9 @@ set -eu
 # THE HEAP AND DIRECT-MEMORY CAPS, per edge (qits-2986). Left alone, the native image sizes its
 # maximum heap at 80% of the container's memory limit and lets direct buffers grow to the heap's size
 # again, so heap + direct + stacks overran the limit and swarm's cgroup killed qits-edge-private twice
-# (192m, then 384m) under private-network downloads. Each pair is that edge's `memory:` minus 192m
-# of headroom for what neither cap counts: thread stacks, the image heap and native allocations.
+# (192m, then 384m) under private-network downloads. Each edge's `memory:` is its pair plus at least
+# 192m of headroom for what neither cap counts: thread stacks, the image heap and native allocations.
+# The overlay edge ran out of heap at -Xmx192m on 2026-12-04 and now has 448m.
 #
 # They live HERE, keyed by QITS_VARIANT, because nothing else can carry them per edge: a native image
 # reads no JAVA_TOOL_OPTIONS, so a cap has to be on this command line; a deployments file has no
@@ -33,7 +34,8 @@ set -eu
 # PlatformDependent is initialised at run time (Quarkus pre-init), so the -D here is the one it reads.
 # In BYTES: Netty parses it with Long.parseLong, and a `192m` would be dropped with a warning — no cap.
 case "${QITS_VARIANT:-}" in
-  private) heap_mib=256 direct_mib=192 ;;
+  private) heap_mib=512 direct_mib=256 ;;
+  overlay) heap_mib=448 direct_mib=192 ;;
   *)       heap_mib=192 direct_mib=128 ;;
 esac
 set -- -Xmx"${heap_mib}m" -XX:MaxDirectMemorySize="${direct_mib}m" \

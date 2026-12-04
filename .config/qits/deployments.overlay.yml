@@ -43,13 +43,17 @@ resources: postgresql:edge:qits_edge_overlay, postgresql:eventstream:qits_edge_o
 health_cmd: curl -fsS http://localhost:80/q/health/ready || exit 1
 
 # THE MEMORY CEILING (qits-2986), the swarm service's --limit-memory. It is NOT what sizes the
-# heap: docker/entrypoint.sh caps this edge (QITS_VARIANT=overlay) at -Xmx192m and 128m of direct
-# memory — the public edge's pair, since it carries the overlay's DNS and HTTP but no tunnel and no
-# peer downloads. Left to itself the native image takes 80% of the limit for heap and as much again
-# for direct buffers. 192m + 128m + 192m of headroom for thread stacks, the image heap and native
+# heap: docker/entrypoint.sh caps this edge (QITS_VARIANT=overlay) at -Xmx448m and 192m of direct
+# memory. Left to itself the native image takes 80% of the limit for heap and as much again for
+# direct buffers. 448m + 192m + 384m of headroom for thread stacks, the image heap and native
 # allocations, which neither cap counts. Keep this above heap + direct, and change it with the pair
 # in the entrypoint.
-memory: 512m
+#
+# WHY SO LARGE: it carries all in-platform HTTPS on qits-private, CI build steps' Maven and npm
+# downloads through the mirror among it. At the public edge's pair (-Xmx192m, 128m direct, 512m) it
+# ran out of HEAP on 2026-12-04 08:43 UTC (OutOfMemoryError, health DOWN, HTTPS refused) while the
+# container held only 280 MiB: the heap cap, not this limit, was what ran out.
+memory: 1024m
 
 # NO publish_mode, NO publishes: nothing is published on the node. DNS (53, UDP and TCP), HTTP and
 # HTTPS are served on this task's qits-private address and reached through the service's VIP there.
