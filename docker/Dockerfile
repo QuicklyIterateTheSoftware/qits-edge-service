@@ -120,12 +120,11 @@ RUN --mount=type=secret,id=qits-client-id \
 # proxy requests. The netrc lives in /tmp for this RUN only and is removed before the layer is kept.
 # GOTOOLCHAIN=local: a go.mod asking for a newer Go fails instead of downloading one.
 #
-# The stage also writes the Go half of the image's SBOM: cyclonedx-gomod (v1.10.0, the last that
-# builds with Go 1.25) describes both binaries from their build info, and docker/sbom-merge adds them
-# to the service's CycloneDX document in the `sbom` stage below.
+# The stage also writes the Go half of the image's SBOM: cyclonedx-gomod (v1.12.0) describes both
+# binaries from their build info, and docker/sbom-merge adds them to the service's CycloneDX document in the `sbom` stage below.
 #
 # `mirror.qits.$QITS_DOMAIN/hub/…` is the same pull-through mirror, pointed at Docker Hub.
-FROM mirror.qits.${QITS_DOMAIN}/hub/library/golang:1.25 AS wireguard
+FROM mirror.qits.${QITS_DOMAIN}/hub/library/golang:1.27 AS wireguard
 ARG QITS_DOMAIN=wohlben.eu
 ARG GOPROXY=
 ARG GONOSUMDB=
@@ -152,7 +151,7 @@ RUN --mount=type=secret,id=qits-client-id \
     mv /out/wireguard /out/wireguard-go; \
     (cd /src/edge-init && go build -ldflags '-s -w' -o /out/qits-edge-init .); \
     (cd /src/sbom-merge && go build -o /usr/local/bin/qits-sbom-merge .); \
-    GOBIN=/usr/local/bin go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.10.0; \
+    GOBIN=/usr/local/bin go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0; \
     rm -f "$NETRC"; \
     mkdir -p /sbom; \
     cyclonedx-gomod bin -json -output /sbom/qits-edge-init.json /out/qits-edge-init; \
