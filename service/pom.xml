@@ -89,8 +89,6 @@
              the declaration site; a pin in <properties> like every other qits jar, so
              qits-maintenance bumps it when the consumer releases a changed pact. -->
         <qits.projects-frontend-pacts-qits-edge-service.version>2026.1202.223258</qits.projects-frontend-pacts-qits-edge-service.version>
-        <qits.docs-frontend-pacts-qits-edge-service.version>2026.1202.222510</qits.docs-frontend-pacts-qits-edge-service.version>
-        <qits.githost-frontend-pacts-qits-edge-service.version>2026.1202.142318</qits.githost-frontend-pacts-qits-edge-service.version>
         <qits.idp-frontend-pacts-qits-edge-service.version>2026.1119.131854</qits.idp-frontend-pacts-qits-edge-service.version>
         <qits.landing-app-pacts-qits-edge-service.version>2026.1122.110520</qits.landing-app-pacts-qits-edge-service.version>
         <qits.artifacts-frontend-pacts-qits-edge-service.version>2026.1202.221900</qits.artifacts-frontend-pacts-qits-edge-service.version>
@@ -406,18 +404,6 @@
             <groupId>eu.wohlben.qits</groupId>
             <artifactId>qits-projects-frontend-pacts-qits-edge-service</artifactId>
             <version>${qits.projects-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-docs-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.docs-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-githost-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.githost-frontend-pacts-qits-edge-service.version}</version>
             <scope>test</scope>
         </dependency>
         <dependency>
