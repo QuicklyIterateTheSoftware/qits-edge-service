@@ -108,6 +108,20 @@ final class PlatformApps {
     return route != null && path != null && (path.equals(route) || path.startsWith(route + "/"));
   }
 
+  /**
+   * The application that owns {@code path} by {@link #ROUTES} — {@code qits-idp} for {@code /idp}
+   * and below — or null when no platform application states a route over it. The one owner of the
+   * anonymous prefixes and the login path, whatever else a route table publishes (qits-3133).
+   */
+  static String ownerOf(String path) {
+    for (String label : ROUTES.keySet()) {
+      if (owns(label, path)) {
+        return application(label);
+      }
+    }
+    return null;
+  }
+
   /** The application's wire alias in one environment: {@code dev-qits-artifacts}. */
   static String alias(String label, String environment) {
     return environment + "-" + application(label);

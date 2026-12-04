@@ -1370,10 +1370,38 @@ public class EdgeRouter {
    */
   private boolean ownsAnonymousPath(Target target, String path) {
     if (target.host() != null) {
-      // Among this service's own routes: another application may publish the same path (qits-3133).
-      return routes.resolve(target.environment(), target.host().application(), path) != null;
+      return ownsAnonymousPath(routes, target.environment(), target.host().application(), path);
     }
     return target.route().toApp() && PlatformApps.owns(target.route().app(), path);
+  }
+
+  /**
+   * Whether the published {@code application} may serve {@code path} without a session: only the
+   * platform application that owns that path ({@link PlatformApps#ownerOf}, idp for {@code /idp/}),
+   * and only through one of its own routes. Since two applications may publish one path
+   * (qits-3133), publishing a path under an anonymous prefix must not open it on another service.
+   * Static so it is asserted without a boot.
+   */
+  static boolean ownsAnonymousPath(
+      EdgeRoutes routes, String environment, String application, String path) {
+    String owner = PlatformApps.ownerOf(path);
+    return owner != null
+        && owner.equals(application)
+        && routes.resolve(environment, application, path) != null;
+  }
+
+  /**
+   * The published host of the application that owns the login path in one environment, or null: the
+   * platform application {@link PlatformApps#ownerOf} names (idp), and only when it publishes that
+   * path itself. Never resolved across the environment, where another application may publish the
+   * same path (qits-3133). Static so it is asserted without a boot.
+   */
+  static EdgeRoutes.ServiceHost loginHost(EdgeRoutes routes, String environment, String loginPath) {
+    String owner = PlatformApps.ownerOf(loginPath);
+    if (owner == null || routes.resolve(environment, owner, loginPath) == null) {
+      return null;
+    }
+    return routes.applicationHost(environment, owner);
   }
 
   /**
@@ -1489,11 +1517,7 @@ public class EdgeRouter {
 
   /** One environment's answer: who owns the login path there, and the name they publish. */
   private String publishedLoginOrigin(HttpServerRequest request, String environment) {
-    EdgeEndpoint endpoint = routes.resolve(environment, sessions.loginPath());
-    if (endpoint == null) {
-      return null;
-    }
-    EdgeRoutes.ServiceHost host = routes.applicationHost(environment, endpoint.application());
+    EdgeRoutes.ServiceHost host = loginHost(routes, environment, sessions.loginPath());
     return host == null ? null : authorityOf(request).hostOrigin(host.host());
   }
 

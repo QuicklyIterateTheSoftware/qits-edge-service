@@ -1378,8 +1378,10 @@ class EdgeSessionGateTest {
 
   // --- helpers -----------------------------------------------------------------------------------
 
-  /** The application that owns {@code /idp/login} — a platform service, deployed once. */
-  private static final String IDP = "qits-platform-idp";
+  /**
+   * The application that owns {@code /idp/login}, as PlatformApps names it: only it may serve it.
+   */
+  private static final String IDP = "qits-idp";
 
   /** The stub standing in for it, which names itself in every answer. */
   private static final String IDP_UPSTREAM = "registry-prod";
