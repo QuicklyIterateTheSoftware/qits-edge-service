@@ -118,12 +118,23 @@ class RouteTablesTest {
   }
 
   @Test
-  void aPathOrAHostBelongsToOneApplicationPerEnvironment() {
+  void aHostBelongsToOneApplicationPerEnvironment() {
+    // The host picks the application, so two applications may publish one path (qits-3133).
+    assertNull(
+        problem(
+            withSecond(
+                second -> {
+                  second.put("apiDocsPath", "/ci/q/openapi");
+                  second.getJsonArray("endpoints").getJsonObject(0).put("path", "/ci");
+                })));
     refused(
         problem(
             withSecond(
-                second -> second.getJsonArray("endpoints").getJsonObject(0).put("path", "/ci"))),
-        "route /ci is published by both qits-ci and qits-second");
+                second ->
+                    second
+                        .getJsonArray("endpoints")
+                        .add(second.getJsonArray("endpoints").getJsonObject(0).copy()))),
+        "qits-second publishes the route /second twice");
     refused(
         problem(withSecond(second -> second.put("browserHost", "ci"))),
         "host `ci` is published by both");

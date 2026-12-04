@@ -1370,8 +1370,8 @@ public class EdgeRouter {
    */
   private boolean ownsAnonymousPath(Target target, String path) {
     if (target.host() != null) {
-      EdgeEndpoint endpoint = routes.resolve(target.environment(), path);
-      return endpoint != null && endpoint.application().equals(target.host().application());
+      // Among this service's own routes: another application may publish the same path (qits-3133).
+      return routes.resolve(target.environment(), target.host().application(), path) != null;
     }
     return target.route().toApp() && PlatformApps.owns(target.route().app(), path);
   }

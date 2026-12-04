@@ -44,10 +44,17 @@ import org.jboss.logging.Logger;
  * <p><b>The checks are the old projection's, moved to the whole table</b>: a host is a DNS label,
  * not an environment name, and on the public edge not a {@link PlatformApps} label pointing
  * anywhere but that platform application's own address; an api-docs path sits under one of the
- * application's own routes; and no {@code (environment, path)} and no {@code (environment, host)}
- * is published twice. A whole table has no "newest frame" to let win, so the reserved {@link
+ * application's own routes; no {@code (environment, host)} is published twice; and no application
+ * publishes one path twice. A whole table has no "newest frame" to let win, so the reserved {@link
  * HostEnvironments#LANDING} label is held to the same rule as every other host: two claimants
  * refuse the table.
+ *
+ * <p><b>A path is unique within its application, not its environment</b> (qits-3133). The host
+ * picks the application (epic qits-528) and a path is then resolved among that application's own
+ * routes only, so two applications on two hosts may publish the same path. The Go githost ({@code
+ * githost-go}) publishes {@code /githost} and {@code /git} beside the Java githost while both run.
+ * Refusing that refused the whole private table, and every private host deployed after it stayed
+ * unknown to the private and overlay edges.
  */
 @ApplicationScoped
 public class RouteTables {
@@ -329,7 +336,6 @@ public class RouteTables {
       }
     }
     Set<String> applicationsSeen = new HashSet<>();
-    Map<String, String> paths = new HashMap<>();
     Map<String, String> hosts = new HashMap<>();
     for (int i = 0; i < applications.size(); i++) {
       JsonObject application = applications.getJsonObject(i);
@@ -349,6 +355,7 @@ public class RouteTables {
         throw new IllegalArgumentException(who + " publishes no endpoint");
       }
       Upstream primary = null;
+      Set<String> paths = new HashSet<>();
       for (int e = 0; e < endpoints.size(); e++) {
         JsonObject endpoint = endpoints.getJsonObject(e);
         if (endpoint == null) {
@@ -371,18 +378,8 @@ public class RouteTables {
         if (primary == null) {
           primary = upstream;
         }
-        String incumbent = paths.putIfAbsent(environment + "\n" + path, name);
-        if (incumbent != null) {
-          throw new IllegalArgumentException(
-              "The "
-                  + environment
-                  + " route "
-                  + path
-                  + " is published by both "
-                  + incumbent
-                  + " and "
-                  + name
-                  + ".");
+        if (!paths.add(path)) {
+          throw new IllegalArgumentException(who + " publishes the route " + path + " twice.");
         }
       }
 
