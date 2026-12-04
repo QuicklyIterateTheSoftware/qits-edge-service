@@ -61,10 +61,14 @@ resources: postgresql:edge:qits_edge, postgresql:eventstream:qits_edge_eventstre
 # proxied to an environment gateway and 404 — the health gate would fail a perfectly healthy edge.
 health_path: /q/health/live
 
-# THE MEMORY CEILING (qits-2986). The swarm service's --limit-memory; the native image sizes
-# its maximum heap at 80% of it, so it bounds heap and RSS together. Sized from the old
-# generation the service held on 2026-12-02; raise it if the service restarts on OOM.
-memory: 320m
+# THE MEMORY CEILING (qits-2986), the swarm service's --limit-memory. It is NOT what sizes the
+# heap: docker/entrypoint.sh caps this edge (no QITS_VARIANT) at -Xmx192m and 128m of direct
+# memory, because a native image left to itself takes 80% of the limit for heap and as much again
+# for direct buffers — the overrun that got qits-edge-private killed. 192m + 128m + 192m of headroom
+# for thread stacks, the image heap and native allocations, which neither cap counts. Keep this
+# above heap + direct, and change it with the pair in the entrypoint. The bootstrap's seed edge runs
+# the same image without QITS_VARIANT, so it gets the same caps.
+memory: 512m
 
 # INGRESS MODE, which is what retires the stop-first landmine here. A HOST-mode published port is
 # bound on the node by the task itself, so two tasks cannot hold it across a rolling update and a
