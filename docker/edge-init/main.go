@@ -6,18 +6,21 @@
 //
 // With --wireguard (the private edge, QITS_VARIANT=private) it refuses a namespace that forwards
 // IPv4, makes /dev/net/tun (swarm services have no --device), starts wireguard-go wg0 (which
-// daemonises and stays root: it holds the TUN and NET_ADMIN), gives wg0 its address, MTU and IFF_UP,
-// and hands the UAPI socket and the key directory to uid 1001. Always, it drops to uid 1001, gid 0,
-// no supplementary groups, and execs the command with the current environment. The edge itself never
-// holds a capability: setuid away from root clears them.
+// daemonises and stays root: it holds the TUN and NET_ADMIN) on a UAPI socket already made for uid
+// 1001 (WG_UAPI_FD: wireguard-go shuts down on any later change to it, qits-3030), gives wg0 its
+// address, MTU and IFF_UP, hands the key directory to uid 1001 and checks wireguard-go still answers.
+// Always, it drops to uid 1001, gid 0, no supplementary groups, and execs the command with the
+// current environment. The edge itself never holds a capability: setuid away from root clears them.
 package main
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -37,7 +40,8 @@ const (
 	ipForward      = "/proc/sys/net/ipv4/ip_forward"
 	defaultAddress = "100.96.0.1/24"
 	defaultMTU     = "1380"
-	socketWait     = 10 * time.Second
+	deviceWait     = 10 * time.Second
+	settle         = 500 * time.Millisecond
 )
 
 func main() {
@@ -123,31 +127,31 @@ func bringUp() error {
 	if err := ensureTun(); err != nil {
 		return err
 	}
-	// wireguard-go forks its foreground self and returns once the TUN and the UAPI socket exist.
-	start := exec.Command(wireguardGo, iface)
-	start.Stdout, start.Stderr = os.Stdout, os.Stderr
-	start.Env = os.Environ()
-	if os.Getenv("LOG_LEVEL") == "" {
-		start.Env = append(start.Env, "LOG_LEVEL=error") // its errors reach the container log
+	// The socket is made, owned and moded before wireguard-go starts: its foreground process watches
+	// the path and shuts down on any attribute change, so nothing may touch it afterwards (qits-3030).
+	uapi, err := openUapi(uapiSocket, edgeUID, edgeGID)
+	if err != nil {
+		return err
 	}
-	if err := start.Run(); err != nil {
+	// wireguard-go forks its foreground self and returns once the TUN exists.
+	start := wireguardCommand(uapi)
+	err = start.Run()
+	uapi.Close()
+	if err != nil {
 		return fmt.Errorf("%s %s: %v", wireguardGo, iface, err)
 	}
-	deadline := time.Now().Add(socketWait)
+	deadline := time.Now().Add(deviceWait)
 	for {
-		if _, err := os.Stat(uapiSocket); err == nil {
+		if _, err := net.InterfaceByName(iface); err == nil {
 			break
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%s did not appear within %s of starting wireguard-go", uapiSocket, socketWait)
+			return fmt.Errorf("%s did not appear within %s of starting wireguard-go", iface, deviceWait)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	if err := configure(iface, ip, mask, mtu); err != nil {
 		return err
-	}
-	if err := os.Chown(uapiSocket, edgeUID, edgeGID); err != nil {
-		return fmt.Errorf("chown %s: %v", uapiSocket, err)
 	}
 	// A fresh volume is root's; the edge writes its private key here.
 	if err := os.MkdirAll(keyDir, 0o700); err != nil {
@@ -156,7 +160,90 @@ func bringUp() error {
 	if err := os.Chown(keyDir, edgeUID, edgeGID); err != nil {
 		return fmt.Errorf("chown %s: %v", keyDir, err)
 	}
+	time.Sleep(settle)
+	if _, err := net.InterfaceByName(iface); err != nil {
+		return fmt.Errorf("%s is gone %s after configuring it: wireguard-go exited", iface, settle)
+	}
+	if err := uapiAlive(uapiSocket); err != nil {
+		return err
+	}
 	fmt.Fprintf(os.Stderr, "qits-edge-init: %s up, %s mtu %d\n", iface, env("QITS_EDGE_WIREGUARD_ADDRESS", defaultAddress), mtu)
+	return nil
+}
+
+// wireguardCommand starts wireguard-go on the listening UAPI socket uapi. Its daemonising parent
+// appends WG_UAPI_FD=4 for its foreground child, but Go's getenv keeps the first of duplicate keys,
+// so the child reads ours: it must say 4 too, and the socket sits at fd 4 (3 is left closed).
+func wireguardCommand(uapi *os.File) *exec.Cmd {
+	start := exec.Command(wireguardGo, iface)
+	start.Stdout, start.Stderr = os.Stdout, os.Stderr
+	start.ExtraFiles = []*os.File{nil, uapi}
+	start.Env = append(os.Environ(), "WG_UAPI_FD=4")
+	if os.Getenv("LOG_LEVEL") == "" {
+		start.Env = append(start.Env, "LOG_LEVEL=error") // its errors reach the container log
+	}
+	return start
+}
+
+// openUapi listens on the unix socket path, owned by uid:gid with mode 0600, replacing a stale file,
+// and returns the listening socket as a file to hand over.
+func openUapi(path string, uid, gid int) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, fmt.Errorf("mkdir %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("remove stale %s: %v", path, err)
+	}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return nil, fmt.Errorf("listen on %s: %v", path, err)
+	}
+	defer listener.Close()
+	listener.SetUnlinkOnClose(false) // the file below keeps the socket listening
+	if err := os.Chown(path, uid, gid); err != nil {
+		os.Remove(path)
+		return nil, fmt.Errorf("chown %s: %v", path, err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		os.Remove(path)
+		return nil, fmt.Errorf("chmod %s: %v", path, err)
+	}
+	file, err := listener.File()
+	if err != nil {
+		os.Remove(path)
+		return nil, fmt.Errorf("listener file for %s: %v", path, err)
+	}
+	return file, nil
+}
+
+// uapiAlive asks the UAPI socket at path for get=1 and requires errno=0 in the reply.
+func uapiAlive(path string) error {
+	conn, err := net.DialTimeout("unix", path, 2*time.Second)
+	if err != nil {
+		return fmt.Errorf("UAPI get=1 on %s: %v", path, err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Write([]byte("get=1\n\n")); err != nil {
+		return fmt.Errorf("UAPI get=1 on %s: %v", path, err)
+	}
+	errno, ended := "", false
+	lines := bufio.NewScanner(conn)
+	for !ended && lines.Scan() {
+		if value, ok := strings.CutPrefix(lines.Text(), "errno="); ok {
+			errno = value
+		}
+		ended = lines.Text() == ""
+	}
+	if err := lines.Err(); err != nil {
+		return fmt.Errorf("UAPI get=1 on %s: %v", path, err)
+	}
+	if !ended {
+		return fmt.Errorf("UAPI get=1 on %s: the reply ended before its blank line", path)
+	}
+	if errno != "0" {
+		return fmt.Errorf("UAPI get=1 on %s: errno=%q, want 0", path, errno)
+	}
 	return nil
 }
 

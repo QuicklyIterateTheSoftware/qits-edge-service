@@ -529,11 +529,17 @@ runs `qits-edge-init --wireguard`, which:
 1. refuses to start (exit 1, the reason on stderr) unless `/proc/sys/net/ipv4/ip_forward` is `0` —
    the tunnel must never route a peer onward;
 2. creates `/dev/net/tun` (`c 10 200`; swarm services have no `--device`);
-3. starts `wireguard-go wg0`, which daemonises and stays root, holding the TUN, and waits up to 10 s
-   for `/var/run/wireguard/wg0.sock`;
-4. gives `wg0` its address (`QITS_EDGE_WIREGUARD_ADDRESS`, default `100.96.0.1/24`), MTU
+3. creates the UAPI socket `/var/run/wireguard/wg0.sock`, already `1001:0` and mode 0600;
+4. starts `wireguard-go wg0` on that socket (handed over by `WG_UAPI_FD`), which daemonises and
+   stays root, holding the TUN, and waits up to 10 s for `wg0`;
+5. gives `wg0` its address (`QITS_EDGE_WIREGUARD_ADDRESS`, default `100.96.0.1/24`), MTU
    (`QITS_EDGE_WIREGUARD_MTU`, default `1380`) and IFF_UP by ioctl;
-5. chowns the UAPI socket and `/work/.wireguard` to `1001:0`.
+6. chowns `/work/.wireguard` to `1001:0`, and after 500 ms requires `wg0` to still exist and the
+   socket to answer `get=1` with `errno=0`.
+
+The socket is made before wireguard-go starts, never changed after: wireguard-go's foreground
+process watches its socket and shuts down, silently, on any attribute change — a later chown took
+`wg0` down on about one start in seven (qits-3030).
 
 Then, on either edge, it drops to uid 1001, gid 0, no supplementary groups — and so no capabilities
 — and execs the edge with the image's historical flags. The public edge therefore runs exactly as it
