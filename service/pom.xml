@@ -7,13 +7,13 @@
     <parent>
         <groupId>eu.wohlben</groupId>
         <artifactId>qits-platform-edge-parent</artifactId>
-        <version>2026.1202.184038</version>
+        <version>2026.1204.143556</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
 
     <groupId>eu.wohlben</groupId>
     <artifactId>qits-platform-edge</artifactId>
-    <version>2026.1202.184038</version>
+    <version>2026.1204.143556</version>
     <packaging>quarkus</packaging>
 
     <name>qits-platform-edge</name>
@@ -37,7 +37,7 @@
         <failsafe-plugin.version>${surefire-plugin.version}</failsafe-plugin.version>
         <spotless-plugin.version>2.44.5</spotless-plugin.version>
         <google-java-format.version>1.28.0</google-java-format.version>
-        <qits.eventstream.version>2026.1201.111110</qits.eventstream.version>
+        <qits.eventstream.version>2026.1204.140914</qits.eventstream.version>
         <!-- qits-telemetry-core (epic qits-428, qits-2188): the three OTLP/HTTP exporters as CDI
              beans whose header supplier attaches the `qits` oidc client's current bearer, so
              traces, logs and metrics reach qits-observability however this process is dialling it
@@ -77,21 +77,19 @@
         <!-- qits-idp's recorded answers (golden-masters/), test scope: consumer/IdpContract builds
              the edge's pact against qits-idp from them (ticket qits-1149). Moves like every
              internal pin, by a qits-maintenance bump; do not hand-edit it to chase a release. -->
-        <qits.idp-golden-masters.version>2026.1127.193523</qits.idp-golden-masters.version>
+        <qits.idp-golden-masters.version>2026.1202.215958</qits.idp-golden-masters.version>
         <!-- qits-deployments' recorded answers, test scope: DeploymentsConsumerPactTest builds the
              private edge's pact on GET /deployments/api/edge-routes/private from them (epic
              qits-2174). Moves like every internal pin, by a qits-maintenance bump. -->
         <qits.deployments-golden-masters.version>2026.1128.140256</qits.deployments-golden-masters.version>
-        <!-- THE CONSUMER PACTS ConsumerPactVerificationTest verifies (ticket qits-1284): four
-             frontends (nine more retired with epic qits-3038), each through @qits/ui-components'
-             main-navigation call, and qits-landing-app, each publishing
+        <!-- THE CONSUMER PACTS ConsumerPactVerificationTest verifies (ticket qits-1284): two
+             frontends, each through @qits/ui-components' main-navigation call (the twelve others
+             were retired with epic qits-3038), and qits-landing-app, each publishing
              eu.wohlben.qits:qits-<frontend>-pacts-qits-edge-service carrying
              `pacts/qits-<frontend>_qits-ui-components-jslib_qits-edge-service.json`. Test scope at
              the declaration site; a pin in <properties> like every other qits jar, so
              qits-maintenance bumps it when the consumer releases a changed pact. -->
-        <qits.projects-frontend-pacts-qits-edge-service.version>2026.1201.180038</qits.projects-frontend-pacts-qits-edge-service.version>
-        <qits.docs-frontend-pacts-qits-edge-service.version>2026.1129.85526</qits.docs-frontend-pacts-qits-edge-service.version>
-        <qits.githost-frontend-pacts-qits-edge-service.version>2026.1202.142318</qits.githost-frontend-pacts-qits-edge-service.version>
+        <qits.projects-frontend-pacts-qits-edge-service.version>2026.1202.223258</qits.projects-frontend-pacts-qits-edge-service.version>
         <qits.idp-frontend-pacts-qits-edge-service.version>2026.1119.131854</qits.idp-frontend-pacts-qits-edge-service.version>
         <qits.landing-app-pacts-qits-edge-service.version>2026.1122.110520</qits.landing-app-pacts-qits-edge-service.version>
         <!-- The shared golden-master reader (qits-integrations-quarkus-javalib), test scope. -->
@@ -118,6 +116,8 @@
              GraalVM image is exactly where a lost reflection registration or a client built in a
              class initialiser hides. -->
         <skipITs>true</skipITs>
+        <!-- Declared so the go-check execution below can read it; -DskipTests still wins. -->
+        <skipTests>false</skipTests>
         <qits.maven.repository.url>https://registry.qits.wohlben.eu/artifacts/maven/maven</qits.maven.repository.url>
         <zonky.embedded-postgres.version>2.2.2</zonky.embedded-postgres.version>
         <zonky.postgres-binaries.version>18.6.0</zonky.postgres-binaries.version>
@@ -402,18 +402,6 @@
         </dependency>
         <dependency>
             <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-docs-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.docs-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-githost-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.githost-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>eu.wohlben.qits</groupId>
             <artifactId>qits-idp-frontend-pacts-qits-edge-service</artifactId>
             <version>${qits.idp-frontend-pacts-qits-edge-service.version}</version>
             <scope>test</scope>
@@ -606,6 +594,35 @@
                         <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
                     </systemPropertyVariables>
                 </configuration>
+            </plugin>
+            <plugin>
+                <!-- The Go tests (epic qits-3101): docker/go-check.sh vets and tests the repository's
+                     Go modules (docker/edge-init, docker/sbom-merge) and writes
+                     .qits-reports/go-*.xml and go-cover-*.out for CI. Here because the java-service
+                     QA step runs this verify and has no Go step of its own. After failsafe's
+                     integration-test, so a failing IT does not hide the Go results. -DskipTests
+                     skips it, so the Dockerfile's package and the release's jar build do not run
+                     it. Without go on PATH it skips outside CI and fails in CI. -->
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.5.0</version>
+                <executions>
+                    <execution>
+                        <id>go-check</id>
+                        <phase>integration-test</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <skip>${skipTests}</skip>
+                            <executable>sh</executable>
+                            <workingDirectory>${project.basedir}/..</workingDirectory>
+                            <arguments>
+                                <argument>docker/go-check.sh</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <!-- Same formatter as the rest of the platform (google-java-format, needs JDK 21+),
