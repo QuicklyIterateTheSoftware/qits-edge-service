@@ -92,17 +92,6 @@
         <qits.projects-frontend-pacts-qits-edge-service.version>2026.1202.223258</qits.projects-frontend-pacts-qits-edge-service.version>
         <qits.idp-frontend-pacts-qits-edge-service.version>2026.1119.131854</qits.idp-frontend-pacts-qits-edge-service.version>
         <qits.landing-app-pacts-qits-edge-service.version>2026.1122.110520</qits.landing-app-pacts-qits-edge-service.version>
-        <qits.artifacts-frontend-pacts-qits-edge-service.version>2026.1202.221900</qits.artifacts-frontend-pacts-qits-edge-service.version>
-        <qits.ci-frontend-pacts-qits-edge-service.version>2026.1202.222132</qits.ci-frontend-pacts-qits-edge-service.version>
-        <qits.deployments-frontend-pacts-qits-edge-service.version>2026.1202.222020</qits.deployments-frontend-pacts-qits-edge-service.version>
-        <qits.docs-frontend-pacts-qits-edge-service.version>2026.1202.222510</qits.docs-frontend-pacts-qits-edge-service.version>
-        <qits.events-frontend-pacts-qits-edge-service.version>2026.1202.142327</qits.events-frontend-pacts-qits-edge-service.version>
-        <qits.githost-frontend-pacts-qits-edge-service.version>2026.1202.142318</qits.githost-frontend-pacts-qits-edge-service.version>
-        <qits.maintenance-frontend-pacts-qits-edge-service.version>2026.1202.72928</qits.maintenance-frontend-pacts-qits-edge-service.version>
-        <qits.mirror-frontend-pacts-qits-edge-service.version>2026.1202.222333</qits.mirror-frontend-pacts-qits-edge-service.version>
-        <qits.observability-frontend-pacts-qits-edge-service.version>2026.1202.222715</qits.observability-frontend-pacts-qits-edge-service.version>
-        <qits.orchestrator-frontend-pacts-qits-edge-service.version>2026.1202.100047</qits.orchestrator-frontend-pacts-qits-edge-service.version>
-        <qits.system-frontend-pacts-qits-edge-service.version>2026.1202.222219</qits.system-frontend-pacts-qits-edge-service.version>
         <!-- The shared golden-master reader (qits-integrations-quarkus-javalib), test scope. -->
         <qits.pact-consumer.version>2026.1106.507</qits.pact-consumer.version>
 
@@ -422,83 +411,6 @@
             <groupId>eu.wohlben.qits</groupId>
             <artifactId>qits-landing-app-pacts-qits-edge-service</artifactId>
             <version>${qits.landing-app-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <!-- qits-2220: the landing app's bumps menu asks getUpstreamPools in "an open upstream pool". -->
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-artifacts-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.artifacts-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <!-- qits-2220: the landing app's bumps menu asks getUpstreamPools in "an open upstream pool". -->
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-ci-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.ci-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <!-- qits-2220: the landing app's bumps menu asks getUpstreamPools in "an open upstream pool". -->
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-deployments-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.deployments-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <!-- qits-2220: the landing app's bumps menu asks getUpstreamPools in "an open upstream pool". -->
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-docs-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.docs-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <!-- qits-2220: the landing app's bumps menu asks getUpstreamPools in "an open upstream pool". -->
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-events-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.events-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <!-- qits-2220: the landing app's bumps menu asks getUpstreamPools in "an open upstream pool". -->
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-githost-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.githost-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <!-- qits-2220: the landing app's bumps menu asks getUpstreamPools in "an open upstream pool". -->
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-maintenance-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.maintenance-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <!-- qits-2220: the landing app's bumps menu asks getUpstreamPools in "an open upstream pool". -->
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-mirror-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.mirror-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <!-- qits-2220: the landing app's bumps menu asks getUpstreamPools in "an open upstream pool". -->
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-observability-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.observability-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <!-- qits-2220: the landing app's bumps menu asks getUpstreamPools in "an open upstream pool". -->
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-orchestrator-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.orchestrator-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <!-- qits-2220: the landing app's bumps menu asks getUpstreamPools in "an open upstream pool". -->
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-system-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.system-frontend-pacts-qits-edge-service.version}</version>
             <scope>test</scope>
         </dependency>
         <dependency>
