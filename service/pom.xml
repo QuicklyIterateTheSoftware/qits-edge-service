@@ -126,6 +126,8 @@
              GraalVM image is exactly where a lost reflection registration or a client built in a
              class initialiser hides. -->
         <skipITs>true</skipITs>
+        <!-- Declared so the go-check execution below can read it; -DskipTests still wins. -->
+        <skipTests>false</skipTests>
         <qits.maven.repository.url>https://registry.qits.wohlben.eu/artifacts/maven/maven</qits.maven.repository.url>
         <zonky.embedded-postgres.version>2.2.2</zonky.embedded-postgres.version>
         <zonky.postgres-binaries.version>18.6.0</zonky.postgres-binaries.version>
@@ -679,6 +681,35 @@
                         <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
                     </systemPropertyVariables>
                 </configuration>
+            </plugin>
+            <plugin>
+                <!-- The Go tests (epic qits-3101): docker/go-check.sh vets and tests the repository's
+                     Go modules (docker/edge-init, docker/sbom-merge) and writes
+                     .qits-reports/go-*.xml and go-cover-*.out for CI. Here because the java-service
+                     QA step runs this verify and has no Go step of its own. After failsafe's
+                     integration-test, so a failing IT does not hide the Go results. -DskipTests
+                     skips it, so the Dockerfile's package and the release's jar build do not run
+                     it. Without go on PATH it skips outside CI and fails in CI. -->
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.5.0</version>
+                <executions>
+                    <execution>
+                        <id>go-check</id>
+                        <phase>integration-test</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <skip>${skipTests}</skip>
+                            <executable>sh</executable>
+                            <workingDirectory>${project.basedir}/..</workingDirectory>
+                            <arguments>
+                                <argument>docker/go-check.sh</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <!-- Same formatter as the rest of the platform (google-java-format, needs JDK 21+),

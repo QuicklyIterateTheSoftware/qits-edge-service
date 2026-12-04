@@ -22,3 +22,6 @@ target-ide/
 # Per-machine addresses (the dev-mode upstream). Never tracked: no repository states a
 # deployment's addresses.
 .env
+
+# CI reports (go-check.sh writes them when run locally)
+.qits-reports/
