@@ -40,14 +40,15 @@ resources: postgresql:edge:qits_edge_private, postgresql:eventstream:qits_edge_p
 health_cmd: curl -fsS http://localhost:80/q/health/ready || exit 1
 
 # THE MEMORY CEILING (qits-2986), the swarm service's --limit-memory. It is NOT what sizes the
-# heap: docker/entrypoint.sh caps this edge (QITS_VARIANT=private) at -Xmx256m and 192m of direct
+# heap: docker/entrypoint.sh caps this edge (QITS_VARIANT=private) at -Xmx512m and 256m of direct
 # memory. Left to itself the native image took 80% of the limit for heap and as much again for
 # direct buffers, and this edge — every private download (registry, mirror) and the tunnel — was
 # killed by the cgroup at 192m and again at 384m (356-362 MB anon). The largest pair of the three
-# edges for that traffic: 256m + 192m + 192m of headroom for thread stacks, the image heap and
+# edges for that traffic: 512m + 256m + 256m of headroom for thread stacks, the image heap and
 # native allocations, which neither cap counts. Keep this above heap + direct, and change it with
-# the pair in the entrypoint.
-memory: 640m
+# the pair in the entrypoint. 2026-12-04 08:50Z the 256m heap ran out (OutOfMemoryError, HTTPS
+# refused) while the container held only 385 of 640 MiB, so the heap and this ceiling grew.
+memory: 1024m
 
 # HOST MODE, unlike the public edge's ingress: the routing mesh would SNAT the peer's UDP, so
 # WireGuard would learn the mesh as every peer's endpoint and answer it rather than the peer.

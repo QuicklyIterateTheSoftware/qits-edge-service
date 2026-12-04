@@ -34,7 +34,7 @@ set -eu
 # PlatformDependent is initialised at run time (Quarkus pre-init), so the -D here is the one it reads.
 # In BYTES: Netty parses it with Long.parseLong, and a `192m` would be dropped with a warning — no cap.
 case "${QITS_VARIANT:-}" in
-  private) heap_mib=256 direct_mib=192 ;;
+  private) heap_mib=512 direct_mib=256 ;;
   overlay) heap_mib=448 direct_mib=192 ;;
   *)       heap_mib=192 direct_mib=128 ;;
 esac
