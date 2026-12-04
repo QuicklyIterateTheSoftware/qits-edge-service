@@ -34,19 +34,18 @@ import org.junit.jupiter.api.extension.ExtendWith;
  * that jar as a test dependency, and qits-maintenance bumps the pin when the consumer releases a
  * changed pact. {@link ClasspathPactLoader} finds them all.
  *
- * <p><b>Fourteen consumers pin a pact</b>. Thirteen (qits-1284) are frontends asking through
- * {@code @qits/ui-components}' main navigation: qits-ci-frontend, qits-projects-frontend,
- * qits-docs-frontend, qits-events-frontend, qits-githost-frontend, qits-maintenance-frontend,
- * qits-artifacts-frontend, qits-deployments-frontend, qits-mirror-frontend,
- * qits-observability-frontend, qits-orchestrator-frontend, qits-system-frontend and
- * qits-idp-frontend (each {@code eu.wohlben.qits:<consumer>-pacts-qits-edge-service}, holding
- * {@code pacts/<consumer>_qits-ui-components-jslib_qits-edge-service.json}), all test-scoped in
- * {@code service/pom.xml}. Each asks {@code getMainNavigation} in the state {@code a published
- * navigation}, the one the golden master is recorded in. The fourteenth is qits-landing-app
- * (qits-2220, {@code eu.wohlben.qits:qits-landing-app-pacts-qits-edge-service}, holding {@code
+ * <p><b>Five consumers pin a pact</b>. Four (qits-1284) are frontends asking through
+ * {@code @qits/ui-components}' main navigation: qits-projects-frontend, qits-docs-frontend,
+ * qits-githost-frontend and qits-idp-frontend (each {@code
+ * eu.wohlben.qits:<consumer>-pacts-qits-edge-service}, holding {@code
+ * pacts/<consumer>_qits-ui-components-jslib_qits-edge-service.json}), all test-scoped in {@code
+ * service/pom.xml}. Each asks {@code getMainNavigation} in the state {@code a published
+ * navigation}, the one the golden master is recorded in. The fifth is qits-landing-app (qits-2220,
+ * {@code eu.wohlben.qits:qits-landing-app-pacts-qits-edge-service}, holding {@code
  * pacts/qits-landing-app_qits-edge-service.json}): its bumps menu asks {@code getUpstreamPools} in
- * the state {@code an open upstream pool}. {@link ClasspathPactLoader#REQUIRED} is true, so a
- * classpath that lost them fails rather than verifying nothing.
+ * the state {@code an open upstream pool}. Nine more frontends pinned one until qits-3062 retired
+ * them. {@link ClasspathPactLoader#REQUIRED} is true, so a classpath that lost them fails rather
+ * than verifying nothing.
  *
  * <p><b>The edge routes on {@code Host}</b>, which a consumer's pact does not carry: the consumer
  * asks its own origin. So each request gets the {@code Host} its provider state names, and {@code
