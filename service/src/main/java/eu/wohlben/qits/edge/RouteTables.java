@@ -51,10 +51,10 @@ import org.jboss.logging.Logger;
  *
  * <p><b>A path is unique within its application, not its environment</b> (qits-3133). The host
  * picks the application (epic qits-528) and a path is then resolved among that application's own
- * routes only, so two applications on two hosts may publish the same path. The Go githost ({@code
- * githost-go}) publishes {@code /githost} and {@code /git} beside the Java githost while both run.
- * Refusing that refused the whole private table, and every private host deployed after it stayed
- * unknown to the private and overlay edges.
+ * routes only, so two applications on two hosts may publish the same path. During the githost move
+ * the Go githost published {@code /githost} and {@code /git} beside the Java githost on a second
+ * host. Refusing that refused the whole private table, and every private host deployed after it
+ * stayed unknown to the private and overlay edges.
  */
 @ApplicationScoped
 public class RouteTables {
