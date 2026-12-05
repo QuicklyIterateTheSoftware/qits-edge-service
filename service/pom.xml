@@ -91,7 +91,7 @@
              qits-maintenance bumps it when the consumer releases a changed pact. -->
         <qits.idp-frontend-pacts-qits-edge-service.version>2026.1119.131854</qits.idp-frontend-pacts-qits-edge-service.version>
         <qits.landing-app-pacts-qits-edge-service.version>2026.1122.110520</qits.landing-app-pacts-qits-edge-service.version>
-        <qits.projects-frontend-pacts-qits-edge-service.version>2026.1205.125617</qits.projects-frontend-pacts-qits-edge-service.version>
+        <qits.projects-frontend-pacts-qits-edge-service.version>2026.1205.215416</qits.projects-frontend-pacts-qits-edge-service.version>
         <!-- The shared golden-master reader (qits-integrations-quarkus-javalib), test scope. -->
         <qits.pact-consumer.version>2026.1205.2328</qits.pact-consumer.version>
 
