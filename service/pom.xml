@@ -82,14 +82,13 @@
              private edge's pact on GET /deployments/api/edge-routes/private from them (epic
              qits-2174). Moves like every internal pin, by a qits-maintenance bump. -->
         <qits.deployments-golden-masters.version>2026.1128.140256</qits.deployments-golden-masters.version>
-        <!-- THE CONSUMER PACTS ConsumerPactVerificationTest verifies (ticket qits-1284): two
-             frontends, each through @qits/ui-components' main-navigation call (the twelve others
-             were retired with epic qits-3038), and qits-landing-app, each publishing
+        <!-- THE CONSUMER PACTS ConsumerPactVerificationTest verifies (ticket qits-1284): one
+             frontend, qits-idp-frontend, through @qits/ui-components' main-navigation call (every
+             other was retired with epic qits-3038), and qits-landing-app, each publishing
              eu.wohlben.qits:qits-<frontend>-pacts-qits-edge-service carrying
              `pacts/qits-<frontend>_qits-ui-components-jslib_qits-edge-service.json`. Test scope at
              the declaration site; a pin in <properties> like every other qits jar, so
              qits-maintenance bumps it when the consumer releases a changed pact. -->
-        <qits.projects-frontend-pacts-qits-edge-service.version>2026.1205.125617</qits.projects-frontend-pacts-qits-edge-service.version>
         <qits.idp-frontend-pacts-qits-edge-service.version>2026.1119.131854</qits.idp-frontend-pacts-qits-edge-service.version>
         <qits.landing-app-pacts-qits-edge-service.version>2026.1122.110520</qits.landing-app-pacts-qits-edge-service.version>
         <!-- The shared golden-master reader (qits-integrations-quarkus-javalib), test scope. -->
@@ -395,12 +394,6 @@
                  `pacts/<consumer>_qits-ui-components-jslib_qits-edge-service.json`, and the test
                  reads them off the classpath. The pinned jar IS the source of the pact; nothing is
                  copied into this tree. -->
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-projects-frontend-pacts-qits-edge-service</artifactId>
-            <version>${qits.projects-frontend-pacts-qits-edge-service.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
             <groupId>eu.wohlben.qits</groupId>
             <artifactId>qits-idp-frontend-pacts-qits-edge-service</artifactId>
             <version>${qits.idp-frontend-pacts-qits-edge-service.version}</version>
