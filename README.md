@@ -421,6 +421,24 @@ takes the public 443 too, with PROXY v2 to start-first edges. It is revisited wh
 
       wireguard peer endpoint: ws-proof 100.96.0.10 at 203.0.113.7:51820 (was none)
 
+- **Endpoint export** (qits-3259). The same poller saves each peer's last known endpoint to
+  `qits.edge.wireguard.endpoints-file`, `/work/.wireguard/endpoints.json` on the WireGuard volume
+  `qits-edge-private-wireguard`, beside `private.key`. The qits-3259 gateway mounts that volume
+  read-only at `/import/edge-wireguard`, copies the key and this file once, and starts the
+  handshakes from the saved endpoints. The format is fixed:
+
+      {"peers":[{"publicKey":"<base64>","endpoint":"<ip:port>"}],"savedAt":"<ISO-8601>"}
+
+  `publicKey` is the peer's WireGuard public key in standard base64 (44 characters), as
+  qits-network-access spells it. `endpoint` is what wireguard-go reports: `ip:port`, or
+  `[ip6]:port` for IPv6. Peers are sorted by `publicKey`, each key at most once. `savedAt` is the
+  UTC instant of the write (`2026-12-06T10:00:00Z`). The file is written only when the content
+  changes: to `endpoints.json.tmp` in the same directory, then moved over the old file, so a reader
+  sees the old file or the new one, never half of one. It holds the last endpoint KNOWN per peer: a
+  peer that has not handshaken since a restart keeps the endpoint the previous task saved, and a
+  peer is dropped once the served peer set (`LivePeers`) is known and no longer names it. A reader
+  should ignore unknown fields and treat a missing or unreadable file as "no endpoints".
+
 - **Containers on `qits-private`** that dial an edge's VIP are SNATed by swarm's VIP load balancer
   too. Both `qits-edge-private` and `qits-edge-overlay` log them as one address (`10.231.0.26`,
   `peer=overlay`). Dialled at the task address, the real container address shows. They are platform
@@ -462,6 +480,7 @@ Without the variable it is empty and the edge is the public one, unchanged.
 | `qits.edge.wireguard.listen-port` | `47812` |
 | `qits.edge.dns.enabled` | `true` |
 | `qits.edge.dns.overlay-cidr` | `10.231.0.0/20` — the tunnel DNS responder answers on `qits-private` too |
+| `qits.edge.dns.tunnel-view-port` | `5300` — the tunnel-view socket on `0.0.0.0` (qits-3259), see below |
 | `qits.edge.listen.allowed-local-cidrs` | `100.96.0.0/24,10.231.0.0/20` |
 | `qits.edge.acme.enabled` | `false` — it orders nothing, it serves the public edge's certificate |
 | `qits.edge.idp.dial-url` | `http://<env>-qits-idp:8080/idp` — idp by its wire alias on `qits-private` (qits-2829), which resolves while idp is `both` or private. Its public name would be the private edge itself once idp is private, and the private edge serves idp only with a route table, whose fetch needs an idp token: a cold start of both private edges would wait for itself |
@@ -520,6 +539,18 @@ a name outside the zone is REFUSED, never forwarded, which sends docker's embedd
 the container's next `--dns`. The addresses are read once: swarm attaches a task's networks before the entrypoint,
 and a task's address changes only with the task. An address that cannot be bound is an ERROR and is
 skipped, a block with none of this container's addresses a WARN; either way the tunnel is served.
+
+**The tunnel view on 5300** (qits-3259). With `qits.edge.dns.tunnel-view-port` set (`5300` on the
+private edge, unset elsewhere), one more UDP and TCP socket on `qits.edge.dns.tunnel-view-bind`
+(`0.0.0.0`) answers as the tunnel socket does — names outside the zone forwarded, unrouted in-zone
+names the public address, SERVFAIL until the routes view is ready — but a routed name gets the
+configured tunnel address, `qits.edge.wireguard.address` without its prefix (`100.96.0.1`), whatever
+address the query came in on. The qits-3259 gateway forwards a peer's `100.96.0.1:53` to
+`<env>-qits-edge-private:5300` while `<env>-qits-dns:5300` does not resolve. The wildcard is safe
+here because the answer does not depend on the address asked. A socket that cannot bind is an ERROR;
+the other sockets are served regardless.
+
+    tunnel-view DNS socket on 0.0.0.0:5300 (UDP and TCP): routed names answer 100.96.0.1
 
 **Forward mode** (qits-3256). `qits.edge.dns.forward-to` (`QITS_EDGE_DNS_FORWARD_TO`), a
 `host:port`, makes this edge a relay to qits-dns. Every socket — tunnel and overlay, UDP and TCP —
@@ -1012,6 +1043,8 @@ a file.
 | `qits.edge.default-environment` | `QITS_EDGE_DEFAULT_ENVIRONMENT` | `prod` | Where the apex and every unmatched host go. **Must be in the list** |
 | `qits.edge.apps.<app>.hosts.<env>` | `QITS_EDGE_APPS_<APP>_HOSTS_<ENV>` | — | A local process's or a suite's override of one **platform** label in one environment, `host` or `host:port`. It cannot add a label; a live deployment sets none |
 | `qits.edge.exposure` | `QITS_EDGE_EXPOSURE` | `public` | Which variant this edge is, and so which route table it accepts, `public` or `private` — see *The exposure class* |
+| `qits.edge.dns.tunnel-view-port` | `QITS_EDGE_DNS_TUNNEL_VIEW_PORT` | — (`5300` on the private variant) | The tunnel-view DNS socket (qits-3259): routed names answer the tunnel address — see *The private edge* |
+| `qits.edge.wireguard.endpoints-file` | `QITS_EDGE_WIREGUARD_ENDPOINTS_FILE` | `/work/.wireguard/endpoints.json` | Where the private edge saves each peer's last endpoint for the qits-3259 gateway — see *Endpoint export* |
 | `qits.edge.dns.forward-to` | `QITS_EDGE_DNS_FORWARD_TO` | — | Forward mode (qits-3256): a `host:port`; set, every DNS socket relays every query to it (looked up every 5 s, 2 s timeout, then SERVFAIL) — see *The private edge* |
 | `qits.edge.dns.node-address` | `QITS_EDGE_DNS_NODE_ADDRESS` | — | The node's public address, IPv4 and/or IPv6 literals comma separated; the public edge writes it as `node.<domain>` and the apex, and every public name as a CNAME to `node.<domain>.`. Set by `qits-bootstrap-cli` (qits-2293); empty, no public record is written or deleted — see *Host records in public DNS* |
 | `qits.edge.listen.allowed-local-cidrs` | `QITS_EDGE_LISTEN_ALLOWED_LOCAL_CIDRS` | — (any) | Local addresses a connection may arrive on, as CIDR blocks; set, anything else is closed before routing and the loopback is always added |

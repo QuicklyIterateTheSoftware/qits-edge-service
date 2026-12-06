@@ -163,6 +163,14 @@ import org.jboss.logging.Logger;
  * answer within {@code qits.edge.dns.upstream-timeout}, or no address yet, is SERVFAIL. A malformed
  * query or another opcode is still answered here (FORMERR, NOTIMP). Everything else this edge does
  * stays: the public address lookup and its announcement go on. Unset, nothing changes.
+ *
+ * <p><b>The tunnel view on 5300</b> (qits-3259). With {@code qits.edge.dns.tunnel-view-port} set
+ * (5300 on the private edge), one more UDP and TCP socket on {@code 0.0.0.0} answers as the tunnel
+ * does — out-of-zone names forwarded, unrouted in-zone names the public address — but a routed name
+ * is the configured tunnel address, {@code qits.edge.wireguard.address} without its prefix, never
+ * the address the query came in on. The wildcard is safe here because the answer does not depend on
+ * it. The qits-3259 gateway forwards a peer's {@code 100.96.0.1:53} here while {@code
+ * <env>-qits-dns} does not resolve. In forward mode it relays like every other socket.
  */
 @ApplicationScoped
 public class TunnelDns {
@@ -190,6 +198,9 @@ public class TunnelDns {
   private volatile Server server;
 
   private volatile List<Server> overlay = List.of();
+
+  /** The tunnel-view socket (qits-3259), null when none is bound. */
+  private volatile Server tunnelView;
 
   /** This container's IPv4 addresses, the overlay's candidates; a seam so tests choose them. */
   Supplier<List<Inet4Address>> interfaces = TunnelDns::interfaceAddresses;
@@ -282,6 +293,7 @@ public class TunnelDns {
         listenOverlay(
             config.overlayCidr(), bind, config.port(), answers, interfaces, relayForwarder);
     overlay = overlaid;
+    tunnelView = listenTunnelView(zone, publicAddress, ready, reach, forwarder);
     startRelay(relayed);
     // At once, then every REFRESH, off the event loop: the JDK lookup blocks.
     if (override != null) {
@@ -314,6 +326,69 @@ public class TunnelDns {
                 : forwarder.upstreams().stream()
                     .map(InetSocketAddress::toString)
                     .collect(Collectors.joining(", ", "forwarded to ", "")));
+  }
+
+  /**
+   * The tunnel-view socket (qits-3259), or null when {@code qits.edge.dns.tunnel-view-port} is
+   * unset, or the socket cannot be bound (an ERROR; the other sockets are served regardless). It
+   * answers as the tunnel does, but a routed name gets the configured tunnel address, so a query
+   * the gateway forwards from a peer, which arrives on this task's overlay address, still sends the
+   * peer to {@code 100.96.0.1}.
+   *
+   * @param forwarder names outside the zone, or every name in forward mode; null refuses them
+   */
+  private Server listenTunnelView(
+      String zone,
+      Supplier<Inet4Address> publicAddress,
+      BooleanSupplier ready,
+      Function<String, Reach> reach,
+      Forwarder forwarder) {
+    int port = config.tunnelViewPort().orElse(0);
+    if (port <= 0) {
+      return null;
+    }
+    Inet4Address answer = tunnelAddress(wireguard.address());
+    Inet4Address bind = ipv4(config.tunnelViewBind());
+    if (answer == null || bind == null) {
+      LOG.errorf(
+          "the tunnel-view DNS socket is NOT bound: qits.edge.wireguard.address (`%s`) must be an"
+              + " IPv4 address[/prefix] and qits.edge.dns.tunnel-view-bind (`%s`) an IPv4 literal",
+          wireguard.address(), config.tunnelViewBind());
+      return null;
+    }
+    Answers answers =
+        new Answers(zone, publicAddress, config.ttl().toSeconds(), ready, reach, local -> answer);
+    try {
+      Server bound = Server.listen(bind, port, answers, forwarder);
+      LOG.infof(
+          "tunnel-view DNS socket on %s:%d (UDP and TCP): routed names answer %s",
+          bind.getHostAddress(), port, answer.getHostAddress());
+      return bound;
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return null;
+    } catch (Exception failed) {
+      LOG.errorf(
+          failed,
+          "the tunnel-view DNS socket could not bind %s:%d (UDP and TCP); the others are served",
+          bind.getHostAddress(),
+          port);
+      return null;
+    }
+  }
+
+  /** {@code 100.96.0.1/24} → {@code 100.96.0.1}; null for anything that is not IPv4. */
+  static Inet4Address tunnelAddress(String stated) {
+    if (stated == null) {
+      return null;
+    }
+    int slash = stated.indexOf('/');
+    return ipv4(slash < 0 ? stated : stated.substring(0, slash));
+  }
+
+  /** The tunnel-view socket, or null; for a test. */
+  Server tunnelViewServer() {
+    return tunnelView;
   }
 
   /** Looks forward mode's target up at once, then every {@link #RELAY_REFRESH}, off the loop. */
@@ -406,6 +481,7 @@ public class TunnelDns {
     }
     overlay = overlaid;
     serviceAddress = vip;
+    tunnelView = listenTunnelView(zone, publicAddress, ready, reach, relayForwarder);
     startRelay(relayed);
     if (override == null || vip != null) {
       // At once, then every REFRESH, off the event loop: the JDK lookup blocks.
@@ -521,6 +597,11 @@ public class TunnelDns {
     if (running != null) {
       server = null;
       running.close();
+    }
+    Server view = tunnelView;
+    if (view != null) {
+      tunnelView = null;
+      view.close();
     }
   }
 

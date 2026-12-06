@@ -4,6 +4,7 @@ import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
 import java.time.Duration;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 /**
  * The private edge's tunnel DNS responder, and the overlay edge's overlay-only one, {@code
@@ -43,6 +44,19 @@ public interface TunnelDnsConfig {
    * one is known the task address is answered as before.
    */
   Optional<String> serviceAlias();
+
+  /**
+   * The tunnel-view port (qits-3259), {@code 5300} on the private edge and unset elsewhere. Set,
+   * one more UDP and TCP socket on {@link #tunnelViewBind()} answers as the tunnel does, but a
+   * routed name gets the configured tunnel address, {@code qits.edge.wireguard.address}, whatever
+   * address the query came in on. It is what the qits-3259 gateway forwards a peer's {@code
+   * 100.96.0.1:53} to when {@code <env>-qits-dns} does not resolve. Unset or 0, no socket.
+   */
+  OptionalInt tunnelViewPort();
+
+  /** Where the tunnel-view socket binds: the wildcard, because the answer is fixed. */
+  @WithDefault("0.0.0.0")
+  String tunnelViewBind();
 
   /** The port every socket binds, UDP and TCP alike, the tunnel's and the overlay's. */
   @WithDefault("53")

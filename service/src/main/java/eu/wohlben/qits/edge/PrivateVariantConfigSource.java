@@ -119,6 +119,9 @@ public class PrivateVariantConfigSource implements ConfigSource {
     values.put("qits.edge.wireguard.listen-port", "47812");
     values.put("qits.edge.dns.enabled", "true");
     values.put("qits.edge.dns.overlay-cidr", "10.231.0.0/20");
+    // The tunnel view (qits-3259): what the gateway forwards a peer's 100.96.0.1:53 to while
+    // <env>-qits-dns does not resolve. Routed names answer the tunnel address, not the local one.
+    values.put("qits.edge.dns.tunnel-view-port", "5300");
     values.put("qits.edge.listen.allowed-local-cidrs", "100.96.0.0/24,10.231.0.0/20");
     // A PUBLIC NAME, not the internal wire alias application.properties states for a main
     // deployment: this edge left qits-net (epic qits-2174, qits-2188), so dialling
@@ -182,6 +185,8 @@ public class PrivateVariantConfigSource implements ConfigSource {
     // The overlay alone: this task is on qits-private and on nothing else that routes a caller
     // here.
     overlay.put("qits.edge.listen.allowed-local-cidrs", "10.231.0.0/20");
+    // No tunnel view: no peer's query is ever forwarded to this edge (qits-3259).
+    overlay.remove("qits.edge.dns.tunnel-view-port");
     // One puller of the public edge's telemetry, the private edge (qits-2774).
     overlay.remove("qits.edge.telemetry.pull-url");
     // Never a writer (qits-2784): it mounts the letsencrypt volume read-only and holds no grant.

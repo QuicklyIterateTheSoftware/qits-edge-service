@@ -6,9 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import eu.wohlben.qits.edge.WireguardPeers;
+import io.vertx.core.json.JsonArray;
+import io.vertx.core.json.JsonObject;
 import java.net.InetAddress;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -94,6 +98,64 @@ class PeerEndpointsTest {
       assertEquals(List.of(), endpoints.poll(), "a peer gone from the device: no line");
       reply.set(answer("198.51.100.4:51820", "192.0.2.9:3333"));
       assertEquals(1, endpoints.poll().size(), "and named again when it comes back");
+    }
+  }
+
+  @Test
+  void theEndpointsAreSavedWhenTheyChangeAndKeptForAQuietPeer(@TempDir Path dir) throws Exception {
+    Path socket = dir.resolve("wg0.sock");
+    Path file = dir.resolve("endpoints.json");
+    AtomicReference<String> reply = new AtomicReference<>(answer("203.0.113.7:51820", null));
+    AtomicReference<List<WireguardPeers.Peer>> served = new AtomicReference<>(List.of());
+    try (WireguardDeviceTest.FakeUapi uapi =
+        new WireguardDeviceTest.FakeUapi(socket, request -> reply.get())) {
+      PeerEndpoints endpoints = new PeerEndpoints(socket, served::get, file);
+      endpoints.clock =
+          java.time.Clock.fixed(java.time.Instant.parse("2026-12-06T10:00:00Z"), ZoneOffset.UTC);
+      endpoints.poll();
+      JsonObject first = new JsonObject(Files.readString(file));
+      assertEquals(
+          new JsonObject()
+              .put(
+                  "peers",
+                  new JsonArray()
+                      .add(
+                          new JsonObject()
+                              .put("publicKey", KEY_A)
+                              .put("endpoint", "203.0.113.7:51820")))
+              .put("savedAt", "2026-12-06T10:00:00Z"),
+          first);
+
+      endpoints.clock =
+          java.time.Clock.fixed(java.time.Instant.parse("2026-12-06T10:00:10Z"), ZoneOffset.UTC);
+      endpoints.poll();
+      assertEquals(first, new JsonObject(Files.readString(file)), "unchanged: not written again");
+
+      reply.set(answer(null, "[2001:db8::1]:40000"));
+      endpoints.poll();
+      JsonObject both = new JsonObject(Files.readString(file));
+      assertEquals(
+          List.of(KEY_B, KEY_A).stream().sorted().toList(),
+          both.getJsonArray("peers").stream()
+              .map(entry -> ((JsonObject) entry).getString("publicKey"))
+              .toList(),
+          "a quiet peer keeps its endpoint; sorted by key");
+      assertEquals("2026-12-06T10:00:10Z", both.getString("savedAt"));
+      assertFalse(Files.exists(dir.resolve("endpoints.json.tmp")), "moved, not left behind");
+
+      PeerEndpoints restarted = new PeerEndpoints(socket, served::get, file);
+      reply.set(answer(null, null));
+      restarted.poll();
+      assertEquals(both, new JsonObject(Files.readString(file)), "the next task starts from it");
+
+      served.set(List.of(peers().get(1)));
+      restarted.poll();
+      JsonObject pruned = new JsonObject(Files.readString(file));
+      assertEquals(1, pruned.getJsonArray("peers").size(), "a peer no longer served is dropped");
+      assertEquals(KEY_B, pruned.getJsonArray("peers").getJsonObject(0).getString("publicKey"));
+      assertEquals(
+          "[2001:db8::1]:40000",
+          pruned.getJsonArray("peers").getJsonObject(0).getString("endpoint"));
     }
   }
 

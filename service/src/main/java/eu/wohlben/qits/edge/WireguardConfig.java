@@ -51,6 +51,13 @@ public interface WireguardConfig {
   @WithDefault("/work/.wireguard/private.key")
   String keyFile();
 
+  /**
+   * Where {@code PeerEndpoints} saves each peer's last endpoint (qits-3259), on the WireGuard
+   * volume beside the key, so the qits-3259 gateway can import both. See README, "Endpoint export".
+   */
+  @WithDefault("/work/.wireguard/endpoints.json")
+  String endpointsFile();
+
   /** wireguard-go's UAPI socket, chowned to this process' uid by the init helper. */
   @WithDefault("/var/run/wireguard/wg0.sock")
   String uapiSocket();

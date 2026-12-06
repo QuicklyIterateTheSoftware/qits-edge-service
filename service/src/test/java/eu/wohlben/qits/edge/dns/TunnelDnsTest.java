@@ -571,6 +571,12 @@ class TunnelDnsTest {
 
   /** As {@link #overlayConfig(String, String)}, in forward mode when {@code forwardTo} is set. */
   private static TunnelDnsConfig overlayConfig(String block, String alias, String forwardTo) {
+    return overlayConfig(block, alias, forwardTo, 0);
+  }
+
+  /** As above, with the tunnel-view socket on {@code tunnelView} of 127.0.0.1, 0 for none. */
+  private static TunnelDnsConfig overlayConfig(
+      String block, String alias, String forwardTo, int tunnelView) {
     return new TunnelDnsConfig() {
       @Override
       public boolean enabled() {
@@ -610,6 +616,18 @@ class TunnelDnsTest {
       @Override
       public Optional<String> forwardTo() {
         return Optional.ofNullable(forwardTo);
+      }
+
+      @Override
+      public java.util.OptionalInt tunnelViewPort() {
+        return tunnelView == 0
+            ? java.util.OptionalInt.empty()
+            : java.util.OptionalInt.of(tunnelView);
+      }
+
+      @Override
+      public String tunnelViewBind() {
+        return "127.0.0.1";
       }
 
       @Override
@@ -1031,6 +1049,103 @@ class TunnelDnsTest {
     DnsQuery status = new DefaultDnsQuery(1, DnsOpCode.STATUS);
     status.setRecord(DnsSection.QUESTION, new DefaultDnsQuestion("example.com", DnsRecordType.A));
     assertFalse(forwarder.forwards(status), "NOTIMP is ours");
+  }
+
+  // --- the tunnel view (qits-3259)
+  // ---------------------------------------------------------------------------------------------
+
+  /** A port free on 127.0.0.1 for both UDP and TCP just now. */
+  private static int freePort() throws Exception {
+    for (int attempt = 0; attempt < 20; attempt++) {
+      try (java.net.ServerSocket tcp = new java.net.ServerSocket(0, 1, TUNNEL);
+          java.net.DatagramSocket udp =
+              new java.net.DatagramSocket(new InetSocketAddress(TUNNEL, tcp.getLocalPort()))) {
+        return tcp.getLocalPort();
+      } catch (java.net.BindException taken) {
+        // try another
+      }
+    }
+    throw new IllegalStateException("no free port");
+  }
+
+  /** The WireGuard settings the tunnel view reads: only the address. */
+  private static eu.wohlben.qits.edge.WireguardConfig wireguard(String address) {
+    return (eu.wohlben.qits.edge.WireguardConfig)
+        java.lang.reflect.Proxy.newProxyInstance(
+            TunnelDnsTest.class.getClassLoader(),
+            new Class<?>[] {eu.wohlben.qits.edge.WireguardConfig.class},
+            (proxy, method, args) -> {
+              if (method.getName().equals("address")) {
+                return address;
+              }
+              throw new UnsupportedOperationException(method.getName());
+            });
+  }
+
+  @Test
+  void theTunnelViewAnswersARoutedNameWithTheConfiguredTunnelAddress() throws Exception {
+    int port = freePort();
+    TunnelDns dns = new TunnelDns();
+    dns.config = overlayConfig("127.0.0.2/32", null, null, port);
+    dns.wireguard = wireguard("100.96.0.1/24");
+    dns.interfaces = () -> List.of(TUNNEL, OVERLAY);
+    dns.resolver = name -> name.equals("wohlben.eu") ? PUBLIC : null;
+    EventLoopGroup client = new NioEventLoopGroup(1);
+    try {
+      dns.start(
+          "wohlben.eu",
+          false,
+          () -> true,
+          name ->
+              name.equals("ci.dev.acme.wohlben.eu")
+                  ? TunnelDns.Reach.HERE
+                  : TunnelDns.Reach.ELSEWHERE);
+      assertEquals(TUNNEL, dns.tunnelViewServer().address());
+      assertEquals(port, dns.tunnelViewServer().udpPort());
+      assertArrayEquals(
+          LOCAL.getAddress(),
+          wireAddress(udp(client, TUNNEL, port, "ci.dev.acme.wohlben.eu")),
+          "the tunnel address, not the address the query came in on");
+      assertArrayEquals(
+          LOCAL.getAddress(), wireAddress(tcp(client, TUNNEL, port, "ci.dev.acme.wohlben.eu")));
+      TunnelDns.Server overlay = dns.overlayServers().get(0);
+      assertArrayEquals(
+          OVERLAY.getAddress(),
+          wireAddress(udp(client, OVERLAY, overlay.udpPort(), "ci.dev.acme.wohlben.eu")),
+          "the overlay socket still answers its own address");
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      DnsResponse unrouted;
+      do {
+        unrouted = udp(client, TUNNEL, port, "nope.wohlben.eu");
+      } while (unrouted.code() != DnsResponseCode.NOERROR && System.nanoTime() < deadline);
+      assertArrayEquals(PUBLIC.getAddress(), wireAddress(unrouted), "an unrouted name: public");
+    } finally {
+      dns.stop(null);
+      client.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+    }
+    assertNull(dns.tunnelViewServer(), "closed at shutdown");
+  }
+
+  @Test
+  void theTunnelAddressIsTheWireguardAddressWithoutItsPrefix() {
+    assertEquals(LOCAL, TunnelDns.tunnelAddress("100.96.0.1/24"));
+    assertEquals(LOCAL, TunnelDns.tunnelAddress("100.96.0.1"));
+    assertNull(TunnelDns.tunnelAddress("fd00::1/64"));
+    assertNull(TunnelDns.tunnelAddress(null));
+  }
+
+  @Test
+  void withoutATunnelViewPortNoSocketIsBound() {
+    TunnelDns dns = new TunnelDns();
+    dns.config = overlayConfig("127.0.0.2/32", null);
+    dns.interfaces = () -> List.of(OVERLAY);
+    dns.resolver = name -> PUBLIC;
+    try {
+      dns.start("wohlben.eu", false, () -> true, name -> TunnelDns.Reach.HERE);
+      assertNull(dns.tunnelViewServer());
+    } finally {
+      dns.stop(null);
+    }
   }
 
   // --- forward mode (qits-3256)

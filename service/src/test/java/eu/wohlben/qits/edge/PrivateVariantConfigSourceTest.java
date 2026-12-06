@@ -24,6 +24,7 @@ class PrivateVariantConfigSourceTest {
     assertEquals("47812", source.getValue("qits.edge.wireguard.listen-port"));
     assertEquals("true", source.getValue("qits.edge.dns.enabled"));
     assertEquals("10.231.0.0/20", source.getValue("qits.edge.dns.overlay-cidr"));
+    assertEquals("5300", source.getValue("qits.edge.dns.tunnel-view-port"), "qits-3259");
     assertEquals(
         "100.96.0.0/24,10.231.0.0/20", source.getValue("qits.edge.listen.allowed-local-cidrs"));
     assertNull(
@@ -66,7 +67,7 @@ class PrivateVariantConfigSourceTest {
         "stop-first: the drain is downtime, so it is bounded short (qits-2223)");
     assertNull(
         source.getValue("qits.edge.shutdown.linger"), "the linger keeps application.properties'");
-    assertEquals(23, source.getPropertyNames().size());
+    assertEquals(24, source.getPropertyNames().size());
     assertEquals(source.getPropertyNames(), source.getProperties().keySet());
     assertNull(source.getValue("qits.edge.domain"), "anything else keeps its default");
     assertNull(
@@ -227,6 +228,7 @@ class PrivateVariantConfigSourceTest {
     assertNull(source.getValue("qits.edge.wireguard.listen-port"), "nothing listens");
     assertEquals("true", source.getValue("qits.edge.dns.enabled"));
     assertEquals("10.231.0.0/20", source.getValue("qits.edge.dns.overlay-cidr"));
+    assertNull(source.getValue("qits.edge.dns.tunnel-view-port"), "no tunnel view (qits-3259)");
     assertEquals(
         "10.231.0.0/20",
         source.getValue("qits.edge.listen.allowed-local-cidrs"),

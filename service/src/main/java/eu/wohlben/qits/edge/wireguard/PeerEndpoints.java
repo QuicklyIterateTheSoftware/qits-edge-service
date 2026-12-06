@@ -6,16 +6,26 @@ import io.netty.util.concurrent.DefaultThreadFactory;
 import io.quarkus.runtime.ShutdownDelayInitiatedEvent;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
+import io.vertx.core.json.JsonArray;
+import io.vertx.core.json.JsonObject;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -51,6 +61,23 @@ import org.jboss.logging.Logger;
  * {@code shutdownNow} interrupts an ask in flight, which closes its socket channel, and an ask that
  * starts after the cancel returns at once without dialling. Off wherever {@code
  * qits.edge.wireguard.enabled} is false (the public and overlay edges).
+ *
+ * <p><b>The endpoints are saved too</b> (qits-3259), to {@code qits.edge.wireguard.endpoints-file}
+ * ({@code /work/.wireguard/endpoints.json}, on the WireGuard volume beside the key), so the
+ * qits-3259 gateway can import the key and the endpoints and start the handshakes itself:
+ *
+ * <pre>
+ * {"peers":[{"publicKey":"&lt;base64&gt;","endpoint":"&lt;ip:port&gt;"}],"savedAt":"&lt;ISO-8601&gt;"}
+ * </pre>
+ *
+ * <p>Peers are sorted by key; {@code endpoint} is {@code ip:port} or {@code [ip6]:port}, as
+ * wireguard-go reports it. The file is the last endpoint KNOWN per peer, not only what the device
+ * holds this second: a peer that has not handshaken since a restart keeps its saved endpoint, and
+ * the file written by the previous task is read at start for that. A peer is dropped once the
+ * served peer set ({@code LivePeers}) is known and no longer names it. The file is written only
+ * when that content changes, to a temporary file in the same directory that is then moved over the
+ * old one, so a reader never sees half a file. A failed write is a WARN, and the next ask tries
+ * again.
  */
 @ApplicationScoped
 public class PeerEndpoints {
@@ -79,12 +106,30 @@ public class PeerEndpoints {
   /** Set at the first shutdown pass; from then on nothing dials the device. */
   private volatile boolean stopped;
 
+  /** Where the endpoints are saved; null saves nothing. */
+  private Path file;
+
+  /** The last endpoint known per public key, as saved or to be saved; poller thread only. */
+  private final Map<String, String> known = new TreeMap<>();
+
+  /** What the file holds now, or null before the first write of this process. */
+  private Map<String, String> saved;
+
+  Clock clock = Clock.systemUTC();
+
   PeerEndpoints() {}
 
   /** Over {@code socket} with these peers, for a test: no CDI and no timer. */
   PeerEndpoints(Path socket, Supplier<List<WireguardPeers.Peer>> served) {
+    this(socket, served, null);
+  }
+
+  /** As above, saving to {@code file} (qits-3259). */
+  PeerEndpoints(Path socket, Supplier<List<WireguardPeers.Peer>> served, Path file) {
     this.socket = socket;
     this.served = served;
+    this.file = file;
+    readSaved();
   }
 
   void start(@Observes StartupEvent ignored) {
@@ -93,6 +138,8 @@ public class PeerEndpoints {
     }
     socket = Path.of(config.uapiSocket());
     served = peers::peers;
+    file = Path.of(config.endpointsFile());
+    readSaved();
     schedule(INTERVAL);
   }
 
@@ -162,7 +209,87 @@ public class PeerEndpoints {
       LOG.debugf("wireguard peer endpoints not read: get=1 answered errno=%d", Uapi.errno(answer));
       return List.of();
     }
-    return changes(Uapi.endpoints(answer));
+    Map<String, String> now = Uapi.endpoints(answer);
+    List<String> lines = changes(now);
+    save(now);
+    return lines;
+  }
+
+  /** Reads what the previous task saved, so a peer that is quiet now keeps its endpoint. */
+  private void readSaved() {
+    if (file == null || !Files.isRegularFile(file)) {
+      return;
+    }
+    try {
+      JsonArray entries =
+          new JsonObject(Files.readString(file, StandardCharsets.UTF_8)).getJsonArray("peers");
+      Map<String, String> read = new TreeMap<>();
+      for (int i = 0; entries != null && i < entries.size(); i++) {
+        JsonObject entry = entries.getJsonObject(i);
+        String key = entry.getString("publicKey");
+        String endpoint = entry.getString("endpoint");
+        if (key != null && endpoint != null && !endpoint.isBlank()) {
+          read.put(key, endpoint);
+        }
+      }
+      known.putAll(read);
+      saved = read;
+    } catch (IOException | RuntimeException unreadable) {
+      LOG.warnf("%s could not be read, it is written anew: %s", file, unreadable.toString());
+    }
+  }
+
+  /**
+   * Merges {@code now} into the known endpoints, drops peers the served set no longer names, and
+   * writes the file when that changed it. Never throws.
+   */
+  void save(Map<String, String> now) {
+    if (file == null) {
+      return;
+    }
+    known.putAll(now);
+    List<WireguardPeers.Peer> current = served.get();
+    if (!current.isEmpty()) {
+      Set<String> keys = new HashSet<>();
+      current.forEach(peer -> keys.add(peer.publicKey()));
+      known.keySet().retainAll(keys);
+    }
+    if (known.equals(saved)) {
+      return;
+    }
+    Map<String, String> content = new TreeMap<>(known);
+    try {
+      write(file, document(content, clock));
+      saved = content;
+    } catch (IOException | RuntimeException failed) {
+      LOG.warnf("%s not written, the next ask tries again: %s", file, failed.toString());
+    }
+  }
+
+  /** The file's content: the peers by key, then when it was written. */
+  static String document(Map<String, String> endpoints, Clock clock) {
+    JsonArray peers = new JsonArray();
+    new TreeMap<>(endpoints)
+        .forEach(
+            (key, endpoint) ->
+                peers.add(new JsonObject().put("publicKey", key).put("endpoint", endpoint)));
+    return new JsonObject()
+            .put("peers", peers)
+            .put("savedAt", clock.instant().toString())
+            .encodePrettily()
+        + "\n";
+  }
+
+  /** Writes {@code content} to a temporary file beside {@code target}, then moves it over. */
+  static void write(Path target, String content) throws IOException {
+    Path temporary = target.resolveSibling(target.getFileName() + ".tmp");
+    Files.writeString(temporary, content, StandardCharsets.UTF_8);
+    try {
+      Files.move(
+          temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    } catch (AtomicMoveNotSupportedException unsupported) {
+      Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+    }
   }
 
   /** Records {@code now} as the endpoints seen and returns a line per peer whose endpoint moved. */
