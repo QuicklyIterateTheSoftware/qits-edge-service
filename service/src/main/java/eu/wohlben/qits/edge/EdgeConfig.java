@@ -2,6 +2,7 @@ package eu.wohlben.qits.edge;
 
 import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
+import io.smallrye.config.WithName;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -83,6 +84,25 @@ public interface EdgeConfig {
 
   /** Which connections the listener accepts at all — see {@link ListenerAllowList}. */
   Listen listen();
+
+  /** What the public edge still serves, {@code qits.edge.public.*} (qits-3262). */
+  @WithName("public")
+  PublicEdge publicEdge();
+
+  interface PublicEdge {
+
+    /**
+     * Whether a {@code public} edge serves at all, {@code QITS_EDGE_PUBLIC_ENABLED} (qits-3262):
+     * the {@link PlatformApps} labels from code, and a route table pushed by qits-deployments. True
+     * by default, but {@code false} under {@code %prod}: the deployed {@code qits-edge} is
+     * stripped, because nothing public goes through it any more and qits-public takes the public
+     * host. The bootstrap's seed edge gets {@code true} from {@link
+     * PrivateVariantConfigSource#SEED}, because it still serves {@code registry} and {@code idp}
+     * publicly on a cold boot. A private edge never reads it.
+     */
+    @WithDefault("true")
+    boolean enabled();
+  }
 
   interface Listen {
 
@@ -193,9 +213,9 @@ public interface EdgeConfig {
     long bufferBytes();
 
     /**
-     * Where the private edge pulls the public edge's batches from, {@code https://node.<domain>} —
-     * set by {@link PrivateVariantConfigSource} for the private variant alone. Absent, nothing
-     * pulls.
+     * Where an edge pulls the public edge's batches from. No variant sets it since qits-3262: the
+     * public edge is stripped, so the private edge no longer pulls from {@code node.<domain>}.
+     * Absent, nothing pulls.
      */
     Optional<String> pullUrl();
 

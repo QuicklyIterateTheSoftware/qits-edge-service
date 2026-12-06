@@ -7,6 +7,33 @@ name is a door: it answers `GET /` with a redirect to the projects host and serv
 A small Quarkus 3 (Java 25) application that compiles to a **GraalVM native binary**. It holds no
 browser session of its own: the browser gate reads idp's, caches what idp said, and forgets it.
 
+## The public edge is stripped (qits-3262)
+
+The deployed main deployment, `qits-edge`, serves nothing any more. Every service is private, and
+qits-public takes the public host. So since qits-3262:
+
+- **It publishes no port.** `.config/qits/deployments.yml` has no `publishes` and no
+  `publish_mode`. Its liveness check (`/q/health/live`, run inside the container) still passes.
+- **It answers no `PlatformApps` label.** `registry` and `idp` read as unknown names, as on the
+  private edge.
+- **It accepts no route table.** `PUT` and `GET /edge-route-table` answer `410`, and a stored table
+  is not served. Every request is a `404` or the door's answer.
+- **The private edge no longer pulls its telemetry** from `node.<domain>`. Its buffer keeps its cap
+  and drops its oldest batches.
+
+The switch is `qits.edge.public.enabled` (`QITS_EDGE_PUBLIC_ENABLED`): `true` in
+`application.properties`, `false` under `%prod`. It is read only by a `public` edge. The deployment
+stays, because the two variants are declared in its file; it goes with them in qits-3261.
+
+**The bootstrap's seed edge keeps serving.** It is the same image, started by the bootstrap's stack
+file with its own ports (`${PORT}` and `443`) and its own settings. That file already hands it a
+Hetzner token, `QITS_EDGE_ACME_HETZNER_TOKEN_FILE`, and a main deployment with a token is how
+`PrivateVariantConfigSource` recognises the seed edge (qits-2773). Its `SEED` map now also states
+`qits.edge.public.enabled=true` (ordinal 275, above the `%prod` line), so on a cold boot the seed edge
+serves `registry` and `idp` from code, accepts the deployer's route table, and orders the first
+certificate exactly as before. No bootstrap change is needed. `QITS_EDGE_PUBLIC_ENABLED=true` on any
+edge turns serving back on as well.
+
 ## Deployment routes
 
 `qits-deployments` builds **one route table per edge** and pushes it (epic qits-2174): `public` for
@@ -1045,6 +1072,7 @@ a file.
 | `qits.edge.exposure` | `QITS_EDGE_EXPOSURE` | `public` | Which variant this edge is, and so which route table it accepts, `public` or `private` — see *The exposure class* |
 | `qits.edge.dns.tunnel-view-port` | `QITS_EDGE_DNS_TUNNEL_VIEW_PORT` | — (`5300` on the private variant) | The tunnel-view DNS socket (qits-3259): routed names answer the tunnel address — see *The private edge* |
 | `qits.edge.wireguard.endpoints-file` | `QITS_EDGE_WIREGUARD_ENDPOINTS_FILE` | `/work/.wireguard/endpoints.json` | Where the private edge saves each peer's last endpoint for the qits-3259 gateway — see *Endpoint export* |
+| `qits.edge.public.enabled` | `QITS_EDGE_PUBLIC_ENABLED` | `true`; `false` under `%prod`; `true` on the seed edge | Whether a `public` edge serves `PlatformApps` labels and a route table (qits-3262) — see *The public edge is stripped* |
 | `qits.edge.dns.forward-to` | `QITS_EDGE_DNS_FORWARD_TO` | — | Forward mode (qits-3256): a `host:port`; set, every DNS socket relays every query to it (looked up every 5 s, 2 s timeout, then SERVFAIL) — see *The private edge* |
 | `qits.edge.dns.node-address` | `QITS_EDGE_DNS_NODE_ADDRESS` | — | The node's public address, IPv4 and/or IPv6 literals comma separated; the public edge writes it as `node.<domain>` and the apex, and every public name as a CNAME to `node.<domain>.`. Set by `qits-bootstrap-cli` (qits-2293); empty, no public record is written or deleted — see *Host records in public DNS* |
 | `qits.edge.listen.allowed-local-cidrs` | `QITS_EDGE_LISTEN_ALLOWED_LOCAL_CIDRS` | — (any) | Local addresses a connection may arrive on, as CIDR blocks; set, anything else is closed before routing and the loopback is always added |
@@ -1465,6 +1493,10 @@ when it restarts (at most one interval), and the oldest batches of a full buffer
 edge logs that count. The overlay edge does not pull, and the seed edge exports directly as before.
 Both paths are in `suppress-application-uris`, so neither the export nor the pull makes a span.
 
+**Since qits-3262 nothing pulls.** The private variant no longer states
+`qits.edge.telemetry.pull-url`, because the stripped public edge serves nothing worth reading. The
+public edge's buffer and the pull code stay; setting the key turns the pull on again.
+
 **The bearer is why the private edge exports at all (qits-2188).** The public edge still dials the
 internal `qits.observability.url` alias below and never left qits-net, so an authenticated export
 costs it nothing extra; the private edge's `qits.observability.url` is qits-observability's public
@@ -1684,12 +1716,8 @@ WARN until its next trigger.
 
 ### Deployment
 
-The deployer must publish the port — this is the one container on the host reached from outside
-docker:
-
-```
--p 8080:8080
-```
+Since qits-3262 the deployed `qits-edge` publishes no port (see *The public edge is stripped*). Only
+the bootstrap's seed edge still publishes `${PORT}` and `443`, from the bootstrap's stack file.
 
 `.config/qits/deployments.yml` makes this a **platform** service, deployed into the platform
 environment alone. There is no branch to deploy from: a deploy pulls the version coordinate the

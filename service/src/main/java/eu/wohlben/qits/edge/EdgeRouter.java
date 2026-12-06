@@ -325,7 +325,7 @@ public class EdgeRouter {
         HostEnvironments.of(
             config.environments(),
             config.defaultEnvironment(),
-            platformLabels(config.exposure()),
+            platformLabels(config.exposure(), !RouteTables.stripped(config)),
             domain(config.domain()));
     ordinary = pool(UpstreamPools.ORDINARY);
     stream = pool(UpstreamPools.STREAM);
@@ -523,7 +523,16 @@ public class EdgeRouter {
    * qits-events and idp on their internal aliases and has no catch-up that waits for itself.
    */
   static Set<String> platformLabels(ExposureClass exposure) {
-    return exposure.servesPlatformApps() ? PlatformApps.labels() : Set.of();
+    return platformLabels(exposure, true);
+  }
+
+  /**
+   * As {@link #platformLabels(ExposureClass)}, and none at all on the stripped public edge
+   * (qits-3262, {@code serving} false): there every name is the unknown name it is on the private
+   * edge, and with no table either, nothing is routed.
+   */
+  static Set<String> platformLabels(ExposureClass exposure, boolean serving) {
+    return serving && exposure.servesPlatformApps() ? PlatformApps.labels() : Set.of();
   }
 
   /** Where an unmatched Host name goes. */

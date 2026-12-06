@@ -36,6 +36,9 @@ import org.jboss.logging.Logger;
  * each observation pass and pushes again when the edge reports an older version.
  *
  * <p>An idp that cannot vouch for the credential is the same {@code 503} the service gate answers.
+ *
+ * <p>The stripped public edge (qits-3262, {@link RouteTables#stripped}) answers both methods {@code
+ * 410} and stores nothing.
  */
 @ApplicationScoped
 public class RouteTableRoute {
@@ -68,6 +71,10 @@ public class RouteTableRoute {
 
   private void put(RoutingContext context) {
     HttpServerRequest request = context.request();
+    if (RouteTables.stripped(config)) {
+      gone(request);
+      return;
+    }
     // Read BEFORE the check, which rewrites an accepted Basic pair or opaque token into the JWT it
     // stood for: only what the caller presented says whether it is a service speaking for itself.
     String presented = request.getHeader(HttpHeaders.AUTHORIZATION);
@@ -91,6 +98,10 @@ public class RouteTableRoute {
 
   private void get(RoutingContext context) {
     HttpServerRequest request = context.request();
+    if (RouteTables.stripped(config)) {
+      gone(request);
+      return;
+    }
     String presented = request.getHeader(HttpHeaders.AUTHORIZATION);
     // Any qits:system service — the deployer, whose sub is a special case of that, included.
     admit(request, presented, () -> true)
@@ -151,6 +162,19 @@ public class RouteTableRoute {
       case RouteTables.Invalid invalid ->
           json(request, 422, new JsonObject().put("error", invalid.reason()));
     }
+  }
+
+  /**
+   * The stripped public edge's answer to both methods (qits-3262): {@code 410}, before any
+   * credential is read. The deployer logs a failed push once per outage, until qits-3262's T8 stops
+   * pushing here.
+   */
+  private static void gone(HttpServerRequest request) {
+    json(
+        request,
+        410,
+        new JsonObject()
+            .put("error", "this public edge is stripped (qits-3262) and accepts no route table"));
   }
 
   private static void refuse(HttpServerRequest request) {

@@ -74,7 +74,9 @@ import org.eclipse.microprofile.config.spi.ConfigSource;
  * QITS_VARIANT} but a Hetzner token ({@code QITS_EDGE_ACME_HETZNER_TOKEN_FILE} or {@code
  * QITS_DNS_HETZNER_TOKEN}), so a writer in direct mode, which needs {@code ProjectCreated(qits)}
  * for its first certificate. So reading events follows being a writer, not being the main
- * deployment, and there is no new setting. Both variables are read per call, like {@code
+ * deployment, and there is no new setting. The same test keeps the seed edge SERVING (qits-3262):
+ * {@code qits.edge.public.enabled=true} beats {@code application.properties}' {@code %prod} false,
+ * which strips the deployed public edge. Both variables are read per call, like {@code
  * QITS_VARIANT}.
  */
 public class PrivateVariantConfigSource implements ConfigSource {
@@ -104,8 +106,9 @@ public class PrivateVariantConfigSource implements ConfigSource {
   static final Map<String, String> OVERLAY;
 
   /**
-   * The seed edge's values: a main deployment that writes, so reads qits-events (qits-2773), and
-   * exports its telemetry directly (qits-2774).
+   * The seed edge's values: a main deployment that writes, so reads qits-events (qits-2773),
+   * exports its telemetry directly (qits-2774), and still serves publicly, which the deployed
+   * public edge no longer does (qits-3262).
    */
   static final Map<String, String> SEED;
 
@@ -146,9 +149,9 @@ public class PrivateVariantConfigSource implements ConfigSource {
     // public edge with its loopback buffer (qits-2774).
     values.put("qits.telemetry.endpoint", "${qits.observability.url}/observability/api/otel");
     values.put("qits.telemetry.bearer.enabled", "true");
-    // And this edge pulls that buffer from the public edge's own host (qits-2774): a public host,
-    // which qits-private reaches. The overlay edge does not pull; one puller is enough.
-    values.put("qits.edge.telemetry.pull-url", "https://node.${QITS_DOMAIN}");
+    // NO PULL from the public edge's host any more (qits-3262): the public edge is stripped and
+    // serves nothing, so there is nothing of interest in its buffer. qits.edge.telemetry.pull-url
+    // stays a key an operator may set.
     // The deployer's door the private edge fetches its route table from at start (epic qits-2174),
     // and the PUBLIC table from on every host-records pass (qits-2784): both are on qits-private,
     // so
@@ -187,8 +190,6 @@ public class PrivateVariantConfigSource implements ConfigSource {
     overlay.put("qits.edge.listen.allowed-local-cidrs", "10.231.0.0/20");
     // No tunnel view: no peer's query is ever forwarded to this edge (qits-3259).
     overlay.remove("qits.edge.dns.tunnel-view-port");
-    // One puller of the public edge's telemetry, the private edge (qits-2774).
-    overlay.remove("qits.edge.telemetry.pull-url");
     // Never a writer (qits-2784): it mounts the letsencrypt volume read-only and holds no grant.
     overlay.put("qits.edge.acme.enabled", "false");
     overlay.put("qits.edge.dns.records.enabled", "false");
@@ -222,6 +223,9 @@ public class PrivateVariantConfigSource implements ConfigSource {
     OVERLAY = Collections.unmodifiableMap(overlay);
 
     Map<String, String> seed = new LinkedHashMap<>();
+    // The seed edge still serves publicly (qits-3262): registry and idp from code, and a route
+    // table, on a cold boot. application.properties' %prod strips the deployed public edge.
+    seed.put("qits.edge.public.enabled", "true");
     seed.put("qits.eventstream.enabled", "true");
     seed.put("qits.edge.catchup.required", "true");
     // The seed edge exports directly, as before qits-2774: at bootstrap there is no private edge

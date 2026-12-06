@@ -189,6 +189,9 @@ public class StoryProfile implements QuarkusTestProfile {
     // off because there is no Hetzner and no Let's Encrypt here; the PEM pair is a throwaway
     // self-signed one because the shipped paths under /work/.letsencrypt do not exist on this host.
     config.put("qits.edge.acme.enabled", "false");
+    // A SERVING public edge, as the bootstrap's seed edge is: %prod strips the deployed one
+    // (qits-3262), and the stories prove what a serving edge does with a pushed table and labels.
+    config.put("qits.edge.public.enabled", "true");
     Path[] pem = selfSignedPem();
     config.put("quarkus.tls.key-store.pem.acme.cert", pem[0].toString());
     config.put("quarkus.tls.key-store.pem.acme.key", pem[1].toString());

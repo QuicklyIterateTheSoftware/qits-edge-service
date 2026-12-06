@@ -115,6 +115,15 @@ public class RouteTables {
   /** Refused whole; the held table is unchanged. */
   public record Invalid(String reason) implements Outcome {}
 
+  /**
+   * Whether this is the stripped public edge (qits-3262): a {@code public} edge with {@code
+   * qits.edge.public.enabled=false}, the deployed {@code qits-edge}. It serves no table, accepts
+   * none, and answers no {@link PlatformApps} label.
+   */
+  static boolean stripped(EdgeConfig config) {
+    return config.exposure() == ExposureClass.PUBLIC && !config.publicEdge().enabled();
+  }
+
   /** The table name this edge answers for: {@code private} on the private edge, else public. */
   String edge() {
     return edgeOf(config.exposure());
@@ -135,6 +144,11 @@ public class RouteTables {
 
   /** {@link #load(StartupEvent)}, callable again: re-reads the row and serves what it holds. */
   public synchronized void load() {
+    if (stripped(config)) {
+      routes.serveNothing();
+      LOG.info("route table public: none served, this public edge is stripped (qits-3262)");
+      return;
+    }
     try (Connection connection = dataSource.getConnection();
         PreparedStatement select =
             connection.prepareStatement(
@@ -221,6 +235,9 @@ public class RouteTables {
    * serialised: two pushes racing cannot both decide they are newer.
    */
   public synchronized Outcome offer(JsonObject table) {
+    if (stripped(config)) {
+      return new Invalid("this public edge is stripped (qits-3262) and accepts no route table");
+    }
     Object rawVersion = table.getValue("version");
     Long version = rawVersion instanceof Number number ? number.longValue() : null;
     String reason = problem(table, edge(), config.environments(), config.exposure(), config.apps());

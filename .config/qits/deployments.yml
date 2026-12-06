@@ -70,27 +70,16 @@ health_path: /q/health/live
 # the same image without QITS_VARIANT, so it gets the same caps.
 memory: 512m
 
-# INGRESS MODE, which is what retires the stop-first landmine here. A HOST-mode published port is
-# bound on the node by the task itself, so two tasks cannot hold it across a rolling update and a
-# one-node swarm deadlocks in Pending — that is why this said `update_order: stop-first`, measured
-# live on qits-platform-mirror's 2026.813.163303 deploy. In INGRESS mode the port is held by the
-# swarm routing mesh rather than by the container, so the successor starts while the predecessor
-# still serves and start-first (the default, and lossless rollback) works again.
+# NO PORTS (qits-3262). This edge used to publish ${QITS_PORT}:8080 and 443:8443 in ingress mode
+# and was the platform's public door. Nothing public goes through it any more: every service is
+# private, and qits-public takes the public host. So it publishes nothing, serves no PlatformApps
+# label and accepts no route table (`%prod.qits.edge.public.enabled=false`). It still runs, starts
+# and passes its liveness check, because the two variants are declared here and hang on it; it is
+# removed together with them in qits-3261. The bootstrap's SEED edge is the same image with its own
+# stack file: it keeps its ports there and keeps serving, because its Hetzner token makes
+# PrivateVariantConfigSource turn qits.edge.public.enabled back on.
 #
-# It is the enabler for the rest of the unify-ingress campaign, not a tidy-up: with the registry
-# behind this edge, an edge redeploy has to pull its own new image THROUGH the still-running old
-# edge. Under stop-first there is no old edge at that moment, which is the circularity that made
-# "registry behind edge" look impossible.
-#
-# What ingress does NOT change is exposure: swarm's publish syntax has no host-IP field in either
-# mode, so this still binds 0.0.0.0. Scoping is a host firewall's job, not this file's.
-#
-# WHAT IT COSTS: THE CLIENT'S ADDRESS (qits-2797). The mesh SNATs every connection, so this edge sees
-# the ingress gateway (10.0.0.2) for every client on the internet, and its logs say so. Accepted:
-# nothing reads the address. Host mode would show it but brings stop-first back. The fix, a layer-4
-# front writing PROXY v2, rides the long-lived L4 holder of epic qits-2826 (README, "The client
-# address").
-publish_mode: ingress
+# With no publish there is no single binder, so start-first (the default) stays safe.
 
 # TEN MINUTES BETWEEN SIGTERM AND SIGKILL, where the deployer's default is thirty seconds (qits-1170).
 # The old task has to be allowed to finish what it is carrying: a CI download of a 201 MB jar or a
@@ -115,12 +104,8 @@ stop_grace_period: 10m
 # image's %prod PEM paths (qits-2009) name files that are not there, and Quarkus refuses an
 # unreadable key store. Only the bootstrap's placeholder breaks that circle. The deployer drops the config mount of
 # the same target, and a live service already mounting it is updated in place, not recreated.
-# The host ports are declared below (qits-765); `${QITS_PORT}` is the install's host HTTP port, which
-# the deployer holds (default 8080). NO extra wire aliases any more (qits-1433): the edge answers no
-# machine name — `registry.<env>.localhost`, `githost.<env>.internal` and the rest are a 404 like
-# any name outside the domain — and every client dials `<app>.qits.<domain>`.
+# NO host ports (qits-3262, see above) and NO extra wire aliases (qits-1433).
 volumes: private:letsencrypt:/work/.letsencrypt
-publishes: ${QITS_PORT}:8080, 443:8443
 
 # MORE APPLICATIONS FROM THIS SAME IMAGE AND RELEASE (epic qits-1976), a comma list: for each name
 # the deployer reads `deployments.<name>.yml` at the same sha, deploys it beside this one, and tells

@@ -67,7 +67,7 @@ class PrivateVariantConfigSourceTest {
         "stop-first: the drain is downtime, so it is bounded short (qits-2223)");
     assertNull(
         source.getValue("qits.edge.shutdown.linger"), "the linger keeps application.properties'");
-    assertEquals(24, source.getPropertyNames().size());
+    assertEquals(23, source.getPropertyNames().size());
     assertEquals(source.getPropertyNames(), source.getProperties().keySet());
     assertNull(source.getValue("qits.edge.domain"), "anything else keeps its default");
     assertNull(
@@ -349,7 +349,7 @@ class PrivateVariantConfigSourceTest {
   }
 
   @Test
-  void theSeedEdgeReadsQitsEventsAndNothingElse() {
+  void theSeedEdgeReadsQitsEventsAndStillServesPublicly() {
     // qits-2773: a main deployment with a Hetzner token is the bootstrap's seed edge, a writer.
     for (Map<String, String> env :
         List.of(
@@ -358,6 +358,7 @@ class PrivateVariantConfigSourceTest {
       PrivateVariantConfigSource source = new PrivateVariantConfigSource(env::get);
       assertEquals(
           Map.of(
+              "qits.edge.public.enabled", "true",
               "qits.eventstream.enabled", "true",
               "qits.edge.catchup.required", "true",
               "qits.telemetry.endpoint", "${qits.observability.url}/observability/api/otel",
@@ -407,7 +408,8 @@ class PrivateVariantConfigSourceTest {
                 new PropertiesConfigSource(
                     Map.of(
                         "%prod.qits.eventstream.enabled", "false",
-                        "%prod.qits.edge.catchup.required", "false"),
+                        "%prod.qits.edge.catchup.required", "false",
+                        "%prod.qits.edge.public.enabled", "false"),
                     "application.properties",
                     250))
             .withSources(
@@ -416,10 +418,56 @@ class PrivateVariantConfigSourceTest {
             .build();
     assertEquals(true, config.getValue("qits.eventstream.enabled", Boolean.class));
     assertEquals(true, config.getValue("qits.edge.catchup.required", Boolean.class));
+    assertEquals(
+        true,
+        config.getValue("qits.edge.public.enabled", Boolean.class),
+        "the seed edge keeps serving publicly (qits-3262)");
   }
 
   @Test
-  void onlyThePublicEdgeExportsToItsLoopbackAndOnlyThePrivateEdgePullsIt() {
+  void theDeployedPublicEdgeIsStrippedAndEveryOtherEdgeIsNot() throws Exception {
+    // qits-3262: application.properties as shipped, under %prod, then each edge on top.
+    Map<String, String> shipped = new java.util.HashMap<>();
+    // The main file, not the test resources' one of the same name on the classpath.
+    try (var in =
+        java.nio.file.Files.newInputStream(
+            java.nio.file.Path.of("src/main/resources/application.properties"))) {
+      java.util.Properties properties = new java.util.Properties();
+      properties.load(in);
+      properties.stringPropertyNames().stream()
+          .filter(key -> key.endsWith("qits.edge.public.enabled"))
+          .forEach(key -> shipped.put(key, properties.getProperty(key)));
+    }
+    assertEquals(
+        Map.of("qits.edge.public.enabled", "true", "%prod.qits.edge.public.enabled", "false"),
+        shipped);
+    Map<String, Boolean> expected =
+        Map.of(
+            "public", false,
+            "seed", true,
+            "operator", true);
+    Map<String, Map<String, String>> envs =
+        Map.of(
+            "public", Map.of(),
+            "seed", Map.of("QITS_EDGE_ACME_HETZNER_TOKEN_FILE", "/run/secrets/h"),
+            "operator", Map.of("QITS_EDGE_PUBLIC_ENABLED", "true"));
+    for (Map.Entry<String, Map<String, String>> edge : envs.entrySet()) {
+      SmallRyeConfig config =
+          new SmallRyeConfigBuilder()
+              .withProfile("prod")
+              .withSources(new PropertiesConfigSource(shipped, "application.properties", 250))
+              .withSources(new EnvConfigSource(edge.getValue(), 300))
+              .withSources(new PrivateVariantConfigSource(edge.getValue()::get))
+              .build();
+      assertEquals(
+          expected.get(edge.getKey()),
+          config.getValue("qits.edge.public.enabled", Boolean.class),
+          edge.getKey());
+    }
+  }
+
+  @Test
+  void onlyThePublicEdgeExportsToItsLoopbackAndNoEdgePullsIt() {
     // qits-2774: the %prod lines of application.properties, then each variant on top.
     Map<String, String> applicationProperties =
         Map.of(
@@ -457,11 +505,9 @@ class PrivateVariantConfigSourceTest {
       assertEquals(
           !loopback, config.getValue("qits.telemetry.bearer.enabled", Boolean.class), name);
       assertEquals(
-          name.equals("private")
-              ? java.util.Optional.of("https://node.example.test")
-              : java.util.Optional.empty(),
+          java.util.Optional.empty(),
           config.getOptionalValue("qits.edge.telemetry.pull-url", String.class),
-          name);
+          name + ": nothing pulls from node.<domain> since qits-3262");
     }
   }
 
