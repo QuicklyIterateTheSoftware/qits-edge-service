@@ -154,6 +154,15 @@ import org.jboss.logging.Logger;
  * address inside the overlay block is accepted; until one is known the address the query arrived on
  * is the answer, which is what it always was. The private edge never states the alias and keeps
  * answering its task address on the overlay and {@code 100.96.0.1} on the tunnel.
+ *
+ * <p><b>Forward mode</b> (qits-3256). With {@code qits.edge.dns.forward-to} set to a {@code
+ * host:port}, every socket — tunnel and overlay, UDP and TCP — relays every standard query to what
+ * the host resolves to, looked up again every {@link #RELAY_REFRESH} ({@link Relay}). The zone is
+ * relayed too, and the routes view is not waited for: qits-dns answers. The relay is {@link
+ * Forwarder}'s, so the answer comes back as the upstream sent it, with only the id put back. No
+ * answer within {@code qits.edge.dns.upstream-timeout}, or no address yet, is SERVFAIL. A malformed
+ * query or another opcode is still answered here (FORMERR, NOTIMP). Everything else this edge does
+ * stays: the public address lookup and its announcement go on. Unset, nothing changes.
  */
 @ApplicationScoped
 public class TunnelDns {
@@ -162,6 +171,9 @@ public class TunnelDns {
 
   /** How often the apex is looked up again. */
   static final Duration REFRESH = Duration.ofMinutes(5);
+
+  /** How often forward mode looks its target up again (qits-3256). */
+  static final Duration RELAY_REFRESH = Duration.ofSeconds(5);
 
   @Inject TunnelDnsConfig config;
 
@@ -189,6 +201,11 @@ public class TunnelDns {
   private volatile ServiceAddress serviceAddress;
 
   private volatile ScheduledExecutorService refresher;
+
+  /** Forward mode's target, null when this edge answers itself; for a test to read. */
+  private volatile Relay relay;
+
+  private volatile ScheduledExecutorService relayRefresher;
 
   void start(@Observes StartupEvent ignored) {
     if (!config.enabled()) {
@@ -223,8 +240,20 @@ public class TunnelDns {
           stated);
       return;
     }
+    String forwardTo =
+        config.forwardTo().map(String::strip).filter(value -> !value.isEmpty()).orElse(null);
+    Inet4Address tunnelBind = tunnel ? ipv4(config.bind()) : null;
+    Relay relayed = forwardTo == null ? null : Relay.parse(forwardTo, resolver, own(tunnelBind));
+    if (forwardTo != null && relayed == null) {
+      LOG.errorf(
+          "qits.edge.dns.forward-to must be host:port, and it is `%s`: NOT forwarding, this edge"
+              + " answers itself",
+          forwardTo);
+    }
+    Forwarder relayForwarder =
+        relayed == null ? null : new Forwarder(zone, relayed, config.upstreamTimeout(), true);
     if (!tunnel) {
-      startOverlayOnly(zone, override, ready, reach);
+      startOverlayOnly(zone, override, ready, reach, relayed, relayForwarder);
       return;
     }
     PublicAddress publicAddress =
@@ -238,7 +267,7 @@ public class TunnelDns {
       return;
     }
     Answers answers = new Answers(zone, publicAddress, config.ttl().toSeconds(), ready, reach);
-    Forwarder forwarder = forwarder(zone, bind);
+    Forwarder forwarder = relayForwarder != null ? relayForwarder : forwarder(zone, bind);
     try {
       server = Server.listen(bind, config.port(), answers, forwarder);
     } catch (Exception failed) {
@@ -250,8 +279,10 @@ public class TunnelDns {
       return;
     }
     List<Server> overlaid =
-        listenOverlay(config.overlayCidr(), bind, config.port(), answers, interfaces);
+        listenOverlay(
+            config.overlayCidr(), bind, config.port(), answers, interfaces, relayForwarder);
     overlay = overlaid;
+    startRelay(relayed);
     // At once, then every REFRESH, off the event loop: the JDK lookup blocks.
     if (override != null) {
       announcer.publicAddress(override);
@@ -276,11 +307,49 @@ public class TunnelDns {
         zone,
         override != null ? override.getHostAddress() : "the A record of " + zone + ", looked up",
         config.ttl().toSeconds(),
-        forwarder == null
-            ? "REFUSED"
-            : forwarder.upstreams().stream()
-                .map(InetSocketAddress::toString)
-                .collect(Collectors.joining(", ", "forwarded to ", "")));
+        relayed != null
+            ? "relayed too: every query goes to " + relayed.target() + " (forward mode)"
+            : forwarder == null
+                ? "REFUSED"
+                : forwarder.upstreams().stream()
+                    .map(InetSocketAddress::toString)
+                    .collect(Collectors.joining(", ", "forwarded to ", "")));
+  }
+
+  /** Looks forward mode's target up at once, then every {@link #RELAY_REFRESH}, off the loop. */
+  private void startRelay(Relay relayed) {
+    if (relayed == null) {
+      return;
+    }
+    ScheduledExecutorService schedule =
+        Executors.newSingleThreadScheduledExecutor(
+            new DefaultThreadFactory("edge-dns-forward-to", true));
+    schedule.scheduleWithFixedDelay(
+        relayed::refresh, 0, RELAY_REFRESH.toMillis(), TimeUnit.MILLISECONDS);
+    relay = relayed;
+    relayRefresher = schedule;
+  }
+
+  /** Forward mode's target, or null when this edge answers itself; for a test. */
+  Relay relay() {
+    return relay;
+  }
+
+  /**
+   * Every socket of this responder on {@code qits.edge.dns.port}: {@code bind}, when there is a
+   * tunnel, and each of this container's addresses. A forward to one of them would loop.
+   */
+  private List<InetSocketAddress> own(Inet4Address bind) {
+    List<InetSocketAddress> own = new ArrayList<>();
+    if (bind != null) {
+      own.add(new InetSocketAddress(bind, config.port()));
+    }
+    try {
+      interfaces.get().forEach(address -> own.add(new InetSocketAddress(address, config.port())));
+    } catch (RuntimeException unreadable) {
+      // the bind is still guarded
+    }
+    return own;
   }
 
   /**
@@ -290,7 +359,12 @@ public class TunnelDns {
    * DNS-enabled edge answering nowhere is a misconfiguration, not a posture.
    */
   private void startOverlayOnly(
-      String zone, Inet4Address override, BooleanSupplier ready, Function<String, Reach> reach) {
+      String zone,
+      Inet4Address override,
+      BooleanSupplier ready,
+      Function<String, Reach> reach,
+      Relay relayed,
+      Forwarder relayForwarder) {
     String block =
         config.overlayCidr().map(String::strip).filter(value -> !value.isEmpty()).orElse(null);
     Cidr overlayBlock;
@@ -321,7 +395,8 @@ public class TunnelDns {
             reach,
             local -> hereAddress(local, vip == null ? null : vip.get(), answeredBlock));
     List<Server> overlaid =
-        listenOverlay(config.overlayCidr(), null, config.port(), answers, interfaces);
+        listenOverlay(
+            config.overlayCidr(), null, config.port(), answers, interfaces, relayForwarder);
     if (overlaid.isEmpty()) {
       LOG.errorf(
           "the DNS responder is NOT started: wireguard is off, so there is no tunnel, and no"
@@ -331,6 +406,7 @@ public class TunnelDns {
     }
     overlay = overlaid;
     serviceAddress = vip;
+    startRelay(relayed);
     if (override == null || vip != null) {
       // At once, then every REFRESH, off the event loop: the JDK lookup blocks.
       ScheduledExecutorService schedule =
@@ -350,14 +426,17 @@ public class TunnelDns {
     }
     LOG.infof(
         "overlay DNS responder on %s (UDP and TCP), no tunnel: zone %s, public address %s, routed"
-            + " names %s, ttl %ds; other names REFUSED",
+            + " names %s, ttl %ds; %s",
         overlaid.stream()
             .map(each -> each.address().getHostAddress() + ":" + config.port())
             .collect(Collectors.joining(", ")),
         zone,
         override != null ? override.getHostAddress() : "the A record of " + zone + ", looked up",
         alias == null ? "the task address" : "the VIP of " + alias + ", looked up",
-        config.ttl().toSeconds());
+        config.ttl().toSeconds(),
+        relayed == null
+            ? "other names REFUSED"
+            : "every query relayed to " + relayed.target() + " (forward mode)");
   }
 
   /**
@@ -430,6 +509,11 @@ public class TunnelDns {
       refresher = null;
       schedule.shutdownNow();
     }
+    ScheduledExecutorService relaySchedule = relayRefresher;
+    if (relaySchedule != null) {
+      relayRefresher = null;
+      relaySchedule.shutdownNow();
+    }
     List<Server> overlaid = overlay;
     overlay = List.of();
     overlaid.forEach(Server::close);
@@ -455,6 +539,20 @@ public class TunnelDns {
       int port,
       Answers answers,
       Supplier<List<Inet4Address>> addresses) {
+    return listenOverlay(stated, tunnel, port, answers, addresses, null);
+  }
+
+  /**
+   * As {@link #listenOverlay(Optional, Inet4Address, int, Answers, Supplier)}, with every query
+   * handed to {@code relay} first: forward mode's forwarder, or null for none (qits-3256).
+   */
+  static List<Server> listenOverlay(
+      Optional<String> stated,
+      Inet4Address tunnel,
+      int port,
+      Answers answers,
+      Supplier<List<Inet4Address>> addresses,
+      Forwarder relay) {
     String block = stated.map(String::strip).filter(value -> !value.isEmpty()).orElse(null);
     if (block == null) {
       return List.of();
@@ -496,7 +594,7 @@ public class TunnelDns {
     List<Server> bound = new ArrayList<>();
     for (Inet4Address address : inside) {
       try {
-        bound.add(Server.listen(address, port, answers));
+        bound.add(Server.listen(address, port, answers, relay));
       } catch (InterruptedException interrupted) {
         Thread.currentThread().interrupt();
         break;
@@ -707,6 +805,113 @@ public class TunnelDns {
         LOG.infof(
             "overlay DNS answers routed names with the service VIP %s, the address of %s",
             found.getHostAddress(), alias);
+      }
+    }
+
+    private void miss(String kind, String format, Object... parameters) {
+      if (kind.equals(missed)) {
+        return;
+      }
+      missed = kind;
+      LOG.warnf(format, parameters);
+    }
+  }
+
+  /**
+   * Forward mode's one target (qits-3256): {@code qits.edge.dns.forward-to}, a {@code host:port}
+   * whose host is looked up through this container's resolver every {@link #RELAY_REFRESH}. A
+   * failed lookup keeps the address known before, because a hiccup is no reason to go dark; until
+   * one is known the list is empty and every query is SERVFAIL. An address that is one of this
+   * responder's own sockets is never used: the forward would loop.
+   */
+  static final class Relay implements Supplier<List<InetSocketAddress>> {
+
+    private final String host;
+    private final int port;
+    private final Function<String, Inet4Address> resolver;
+    private final List<InetSocketAddress> own;
+    private final AtomicReference<InetSocketAddress> current = new AtomicReference<>();
+
+    /** What the last unusable lookup was, so each kind of miss is logged once. */
+    private volatile String missed;
+
+    private Relay(
+        String host,
+        int port,
+        Function<String, Inet4Address> resolver,
+        List<InetSocketAddress> own) {
+      this.host = host;
+      this.port = port;
+      this.resolver = resolver;
+      this.own = List.copyOf(own);
+    }
+
+    /**
+     * {@code host:port}, or {@code host} for port 53; null when it is not that. An IPv4 literal is
+     * a host like any other: looking it up returns it.
+     */
+    static Relay parse(
+        String stated, Function<String, Inet4Address> resolver, List<InetSocketAddress> own) {
+      String value = stated.strip();
+      String host = value;
+      int port = Forwarder.DNS_PORT;
+      int colon = value.lastIndexOf(':');
+      if (colon >= 0) {
+        host = value.substring(0, colon);
+        try {
+          port = Integer.parseInt(value.substring(colon + 1));
+        } catch (NumberFormatException unreadable) {
+          return null;
+        }
+      }
+      if (host.isEmpty() || host.contains(":") || port < 1 || port > 65535) {
+        return null;
+      }
+      return new Relay(host, port, resolver, own);
+    }
+
+    /** The target as stated, normalised: {@code host:port}. */
+    String target() {
+      return host + ":" + port;
+    }
+
+    @Override
+    public List<InetSocketAddress> get() {
+      InetSocketAddress now = current.get();
+      return now == null ? List.of() : List.of(now);
+    }
+
+    /** Look the host up again. Never throws. */
+    void refresh() {
+      Inet4Address found;
+      try {
+        found = resolver.apply(host);
+      } catch (RuntimeException failed) {
+        found = null;
+      }
+      if (found == null) {
+        miss(
+            "unresolved",
+            "forward mode: %s resolves to no IPv4 address here; %s",
+            host,
+            current.get() == null
+                ? "every query is SERVFAIL until it does"
+                : "queries go to the address known before");
+        return;
+      }
+      InetSocketAddress target = new InetSocketAddress(found, port);
+      if (own.contains(target)) {
+        miss(
+            "own " + target,
+            "forward mode: %s is this responder's own socket %s, a loop; not used",
+            target(),
+            target);
+        return;
+      }
+      missed = null;
+      InetSocketAddress before = current.getAndSet(target);
+      if (!target.equals(before)) {
+        LOG.infof("forward mode: every DNS query goes to %s, the address of %s", target, target());
       }
     }
 

@@ -521,6 +521,19 @@ the container's next `--dns`. The addresses are read once: swarm attaches a task
 and a task's address changes only with the task. An address that cannot be bound is an ERROR and is
 skipped, a block with none of this container's addresses a WARN; either way the tunnel is served.
 
+**Forward mode** (qits-3256). `qits.edge.dns.forward-to` (`QITS_EDGE_DNS_FORWARD_TO`), a
+`host:port`, makes this edge a relay to qits-dns. Every socket — tunnel and overlay, UDP and TCP —
+then passes every standard query, the zone's included, to what `host` resolves to through the
+container's resolver. The name is looked up again every 5 s; a failed lookup keeps the address known
+before. The relay is the forwarder above: the answer comes back as the upstream sent it, under the
+client's id. No address yet, or no answer within `qits.edge.dns.upstream-timeout` (`2s`), is
+SERVFAIL. The routes view is not waited for. A malformed query or another opcode is still answered
+here. An address that is one of this responder's own sockets is never used. The cutovers set it to
+`<env>-qits-dns:5300` on the private edge and `<env>-qits-dns:53` on the overlay edge. Unset, the
+default, the edge answers itself as described above. The start line says which:
+
+    … ttl 30s; other names on the tunnel relayed too: every query goes to dev-qits-dns:5300 (forward mode)
+
 **Root brings up `wg0`, and nothing else runs as root.** The image starts as root and
 `docker/entrypoint.sh` hands every start to `qits-edge-init` (`docker/edge-init`, Go, built in the
 Dockerfile's `wireguard` stage beside wireguard-go `0.0.20250522`). With `QITS_VARIANT=private` it
@@ -999,6 +1012,7 @@ a file.
 | `qits.edge.default-environment` | `QITS_EDGE_DEFAULT_ENVIRONMENT` | `prod` | Where the apex and every unmatched host go. **Must be in the list** |
 | `qits.edge.apps.<app>.hosts.<env>` | `QITS_EDGE_APPS_<APP>_HOSTS_<ENV>` | — | A local process's or a suite's override of one **platform** label in one environment, `host` or `host:port`. It cannot add a label; a live deployment sets none |
 | `qits.edge.exposure` | `QITS_EDGE_EXPOSURE` | `public` | Which variant this edge is, and so which route table it accepts, `public` or `private` — see *The exposure class* |
+| `qits.edge.dns.forward-to` | `QITS_EDGE_DNS_FORWARD_TO` | — | Forward mode (qits-3256): a `host:port`; set, every DNS socket relays every query to it (looked up every 5 s, 2 s timeout, then SERVFAIL) — see *The private edge* |
 | `qits.edge.dns.node-address` | `QITS_EDGE_DNS_NODE_ADDRESS` | — | The node's public address, IPv4 and/or IPv6 literals comma separated; the public edge writes it as `node.<domain>` and the apex, and every public name as a CNAME to `node.<domain>.`. Set by `qits-bootstrap-cli` (qits-2293); empty, no public record is written or deleted — see *Host records in public DNS* |
 | `qits.edge.listen.allowed-local-cidrs` | `QITS_EDGE_LISTEN_ALLOWED_LOCAL_CIDRS` | — (any) | Local addresses a connection may arrive on, as CIDR blocks; set, anything else is closed before routing and the loopback is always added |
 | `qits.edge.wireguard.peers` | `QITS_EDGE_WIREGUARD_PEERS` | — | Static peers, `name:base64PublicKey:tunnelIp` comma separated; names the caller in the private edge's peer log. A malformed entry is dropped with a WARN |

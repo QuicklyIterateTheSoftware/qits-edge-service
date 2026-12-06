@@ -65,6 +65,16 @@ public interface TunnelDnsConfig {
    */
   Optional<String> upstream();
 
+  /**
+   * Forward mode (qits-3256), {@code QITS_EDGE_DNS_FORWARD_TO}: a {@code host:port}, such as {@code
+   * dev-qits-dns:5300}. Set, every socket of this responder relays every standard query, in the
+   * zone or not, over the transport it came on, to what {@code host} resolves to now. The name is
+   * looked up again every {@link TunnelDns#RELAY_REFRESH}. No answer within {@link
+   * #upstreamTimeout()}, or no address yet, is SERVFAIL. Unset, the default, this edge answers as
+   * it always did.
+   */
+  Optional<String> forwardTo();
+
   /** How long a forwarded query waits for an upstream before it is answered SERVFAIL. */
   @WithDefault("2s")
   Duration upstreamTimeout();

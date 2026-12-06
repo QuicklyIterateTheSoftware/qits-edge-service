@@ -566,6 +566,11 @@ class TunnelDnsTest {
 
   /** A stand-in for the mapping, as the overlay variant states it, on ephemeral ports. */
   private static TunnelDnsConfig overlayConfig(String block, String alias) {
+    return overlayConfig(block, alias, null);
+  }
+
+  /** As {@link #overlayConfig(String, String)}, in forward mode when {@code forwardTo} is set. */
+  private static TunnelDnsConfig overlayConfig(String block, String alias, String forwardTo) {
     return new TunnelDnsConfig() {
       @Override
       public boolean enabled() {
@@ -600,6 +605,11 @@ class TunnelDnsTest {
       @Override
       public Optional<String> upstream() {
         return Optional.empty();
+      }
+
+      @Override
+      public Optional<String> forwardTo() {
+        return Optional.ofNullable(forwardTo);
       }
 
       @Override
@@ -715,12 +725,20 @@ class TunnelDnsTest {
 
     volatile Mode mode = Mode.ANSWER;
     final List<byte[]> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
+    final List<byte[]> replied = new java.util.concurrent.CopyOnWriteArrayList<>();
     final java.net.DatagramSocket udp;
     final java.net.ServerSocket tcp;
 
     FakeUpstream() throws Exception {
-      udp = new java.net.DatagramSocket(new InetSocketAddress(TUNNEL, 0));
+      this(false);
+    }
+
+    /** With {@code samePort}, UDP and TCP share one port, as a forward-mode target does. */
+    FakeUpstream(boolean samePort) throws Exception {
       tcp = new java.net.ServerSocket(0, 8, TUNNEL);
+      udp =
+          new java.net.DatagramSocket(
+              new InetSocketAddress(TUNNEL, samePort ? tcp.getLocalPort() : 0));
       Thread.ofVirtual().start(this::serveUdp);
       Thread.ofVirtual().start(this::serveTcp);
     }
@@ -743,6 +761,7 @@ class TunnelDnsTest {
           asked.add(query);
           byte[] reply = reply(query);
           if (reply != null) {
+            replied.add(reply);
             udp.send(new java.net.DatagramPacket(reply, reply.length, packet.getSocketAddress()));
           }
         } catch (java.io.IOException closed) {
@@ -763,6 +782,7 @@ class TunnelDnsTest {
             Thread.sleep(5_000);
             continue;
           }
+          replied.add(reply);
           java.io.DataOutputStream out = new java.io.DataOutputStream(connection.getOutputStream());
           out.writeShort(reply.length);
           out.write(reply);
@@ -1011,6 +1031,171 @@ class TunnelDnsTest {
     DnsQuery status = new DefaultDnsQuery(1, DnsOpCode.STATUS);
     status.setRecord(DnsSection.QUESTION, new DefaultDnsQuestion("example.com", DnsRecordType.A));
     assertFalse(forwarder.forwards(status), "NOTIMP is ours");
+  }
+
+  // --- forward mode (qits-3256)
+  // ---------------------------------------------------------------------------------------------
+
+  /** An A query for {@code name} under {@code id}, as a client writes it, RD set. */
+  private static byte[] rawQuery(int id, String name) {
+    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+    out.write(id >> 8);
+    out.write(id & 0xFF);
+    out.writeBytes(new byte[] {0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0});
+    for (String label : name.split("\\.")) {
+      out.write(label.length());
+      out.writeBytes(label.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+    }
+    out.writeBytes(new byte[] {0, 0, 1, 0, 1});
+    return out.toByteArray();
+  }
+
+  /** One raw exchange over UDP: the reply's bytes as they came. */
+  private static byte[] rawUdp(Inet4Address server, int port, byte[] query) throws Exception {
+    try (java.net.DatagramSocket socket = new java.net.DatagramSocket(0, TUNNEL)) {
+      socket.setSoTimeout(10_000);
+      socket.send(new java.net.DatagramPacket(query, query.length, server, port));
+      byte[] buffer = new byte[4096];
+      java.net.DatagramPacket packet = new java.net.DatagramPacket(buffer, buffer.length);
+      socket.receive(packet);
+      return java.util.Arrays.copyOf(packet.getData(), packet.getLength());
+    }
+  }
+
+  /** One raw exchange over TCP: the reply's bytes as they came, without the length prefix. */
+  private static byte[] rawTcp(Inet4Address server, int port, byte[] query) throws Exception {
+    try (java.net.Socket socket = new java.net.Socket(server, port)) {
+      socket.setSoTimeout(10_000);
+      java.io.DataOutputStream out = new java.io.DataOutputStream(socket.getOutputStream());
+      out.writeShort(query.length);
+      out.write(query);
+      out.flush();
+      java.io.DataInputStream in = new java.io.DataInputStream(socket.getInputStream());
+      byte[] reply = new byte[in.readUnsignedShort()];
+      in.readFully(reply);
+      return reply;
+    }
+  }
+
+  /** {@code upstream}'s reply with the client's {@code id} where the upstream exchange's was. */
+  private static byte[] withId(byte[] upstream, int id) {
+    byte[] copy = upstream.clone();
+    copy[0] = (byte) (id >> 8);
+    copy[1] = (byte) id;
+    return copy;
+  }
+
+  @Test
+  void forwardModeRelaysEveryQueryByteForByteOverUdpAndTcp() throws Exception {
+    try (FakeUpstream upstream = new FakeUpstream(true)) {
+      TunnelDns dns = new TunnelDns();
+      dns.config =
+          overlayConfig("127.0.0.0/29", null, "dev-qits-dns:" + upstream.tcp.getLocalPort());
+      dns.interfaces = () -> List.of(TUNNEL, OVERLAY);
+      dns.resolver = name -> name.equals("dev-qits-dns") ? TUNNEL : PUBLIC;
+      try {
+        // Not ready, and the router would answer the zone itself: forward mode asks neither.
+        dns.start("wohlben.eu", false, () -> false, name -> TunnelDns.Reach.HERE);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (dns.relay().get().isEmpty() && System.nanoTime() < deadline) {
+          Thread.onSpinWait();
+        }
+        assertEquals(
+            List.of(new InetSocketAddress(TUNNEL, upstream.tcp.getLocalPort())),
+            dns.relay().get(),
+            "the alias, looked up at start, off the event loop");
+        TunnelDns.Server overlay = dns.overlayServers().get(1);
+
+        int sent = 0;
+        for (String name : List.of("ci.dev.acme.wohlben.eu", "wohlben.eu", "example.com")) {
+          byte[] viaUdp = rawUdp(OVERLAY, overlay.udpPort(), rawQuery(0x1234, name));
+          assertArrayEquals(withId(upstream.replied.get(sent++), 0x1234), viaUdp, name);
+          byte[] viaTcp = rawTcp(OVERLAY, overlay.tcpPort(), rawQuery(0x4321, name));
+          assertArrayEquals(withId(upstream.replied.get(sent++), 0x4321), viaTcp, name);
+        }
+        assertEquals(6, upstream.asked.size(), "every query, the zone's too, went upstream");
+      } finally {
+        dns.stop(null);
+      }
+    }
+  }
+
+  @Test
+  void forwardModeOnTheTunnelSocketRelaysTheZoneToo() throws Exception {
+    try (FakeUpstream upstream = new FakeUpstream(true)) {
+      InetSocketAddress target = new InetSocketAddress(TUNNEL, upstream.tcp.getLocalPort());
+      Forwarder relay =
+          new Forwarder("wohlben.eu", () -> List.of(target), Duration.ofSeconds(2), true);
+      try (TunnelDns.Server tunnel = TunnelDns.Server.listen(TUNNEL, 0, answers, relay)) {
+        byte[] viaUdp = rawUdp(TUNNEL, tunnel.udpPort(), rawQuery(7, "ci.dev.acme.wohlben.eu"));
+        assertArrayEquals(withId(upstream.replied.get(0), 7), viaUdp);
+        byte[] viaTcp = rawTcp(TUNNEL, tunnel.tcpPort(), rawQuery(8, "example.com"));
+        assertArrayEquals(withId(upstream.replied.get(1), 8), viaTcp);
+      }
+    }
+  }
+
+  @Test
+  void forwardModeIsServfailWhileTheTargetHasNoAddress() throws Exception {
+    Forwarder relay = new Forwarder("wohlben.eu", List::of, Duration.ofSeconds(2), true);
+    EventLoopGroup client = new NioEventLoopGroup(1);
+    try (TunnelDns.Server tunnel = TunnelDns.Server.listen(TUNNEL, 0, answers, relay)) {
+      assertEquals(
+          DnsResponseCode.SERVFAIL,
+          udp(client, TUNNEL, tunnel.udpPort(), "ci.dev.acme.wohlben.eu").code());
+      assertEquals(
+          DnsResponseCode.SERVFAIL, tcp(client, TUNNEL, tunnel.tcpPort(), "example.com").code());
+    } finally {
+      client.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+    }
+  }
+
+  @Test
+  void theRelayTargetIsLookedUpAgainKeptAcrossAMissAndNeverOneOfOurOwnSockets() {
+    AtomicReference<Inet4Address> resolved = new AtomicReference<>();
+    List<InetSocketAddress> own = List.of(new InetSocketAddress("10.231.0.5", 5300));
+    TunnelDns.Relay relay = TunnelDns.Relay.parse("dev-qits-dns:5300", name -> resolved.get(), own);
+    assertEquals("dev-qits-dns:5300", relay.target());
+    relay.refresh();
+    assertTrue(relay.get().isEmpty(), "nothing known yet");
+    resolved.set(TunnelDns.ipv4("10.231.0.9"));
+    relay.refresh();
+    assertEquals(List.of(new InetSocketAddress("10.231.0.9", 5300)), relay.get());
+    resolved.set(null);
+    relay.refresh();
+    assertEquals(
+        List.of(new InetSocketAddress("10.231.0.9", 5300)), relay.get(), "a miss keeps it");
+    resolved.set(TunnelDns.ipv4("10.231.0.12"));
+    relay.refresh();
+    assertEquals(List.of(new InetSocketAddress("10.231.0.12", 5300)), relay.get(), "it moves");
+    resolved.set(TunnelDns.ipv4("10.231.0.5"));
+    relay.refresh();
+    assertEquals(
+        List.of(new InetSocketAddress("10.231.0.12", 5300)), relay.get(), "a loop is never used");
+  }
+
+  @Test
+  void forwardToIsHostColonPortOrAHostOnPort53() {
+    assertEquals(
+        "dev-qits-dns:53", TunnelDns.Relay.parse(" dev-qits-dns ", n -> null, List.of()).target());
+    assertEquals(
+        "192.0.2.53:5300", TunnelDns.Relay.parse("192.0.2.53:5300", n -> null, List.of()).target());
+    for (String bad : new String[] {":53", "dns:", "dns:x", "dns:0", "dns:65536", "[::1]:53"}) {
+      assertNull(TunnelDns.Relay.parse(bad, n -> null, List.of()), bad);
+    }
+  }
+
+  @Test
+  void inForwardModeTheZoneIsForwardedToo() {
+    Forwarder relay =
+        new Forwarder(
+            "wohlben.eu",
+            () -> List.of(new InetSocketAddress("192.0.2.53", 53)),
+            Duration.ofSeconds(1),
+            true);
+    assertTrue(relay.forwards(query("ci.wohlben.eu", DnsRecordType.A)));
+    assertTrue(relay.forwards(query("example.com", DnsRecordType.AAAA)));
+    assertFalse(relay.forwards(new DefaultDnsQuery(1, DnsOpCode.QUERY)), "FORMERR is ours");
   }
 
   /** One A query over UDP to {@code server}:{@code port}; the response is read, then released. */

@@ -59,6 +59,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.jboss.logging.Logger;
 
 /**
@@ -79,6 +80,10 @@ import org.jboss.logging.Logger;
  * exchange is one new socket from an ephemeral port, connected to the upstream so nothing but the
  * upstream is read; a response is taken only with the id sent and the QR bit set.
  *
+ * <p><b>Forward mode</b> (qits-3256, {@code qits.edge.dns.forward-to}): every standard query is
+ * forwarded, the zone's included, to the one upstream the alias resolves to now. The edge then only
+ * relays, and qits-dns answers. An alias that does not resolve yet is SERVFAIL.
+ *
  * <p>Upstreams are tried in order, the next only when one fails outright (refused connection, ICMP
  * port unreachable); the whole exchange has one deadline, {@code qits.edge.dns.upstream-timeout},
  * and missing it, or running out of upstreams, is SERVFAIL. At most {@link #MAX_IN_FLIGHT}
@@ -97,38 +102,59 @@ final class Forwarder {
   private static final int HEADER = 12;
 
   private final String zone;
-  private final List<InetSocketAddress> upstreams;
+  private final Supplier<List<InetSocketAddress>> upstreams;
   private final long timeoutMillis;
   private final AtomicInteger inFlight = new AtomicInteger();
+
+  /** Whether every name is forwarded, the zone's too: forward mode (qits-3256). */
+  private final boolean everything;
 
   /**
    * @param zone the stated domain, normalised — names under it are never forwarded
    * @param upstreams the resolvers, in order; not empty
    */
   Forwarder(String zone, List<InetSocketAddress> upstreams, Duration timeout) {
+    this(zone, fixed(upstreams), timeout, false);
+  }
+
+  /**
+   * @param upstreams read at the start of each exchange; an empty list is SERVFAIL
+   * @param everything true to forward every name, the zone's too ({@code qits.edge.dns.forward-to})
+   */
+  Forwarder(
+      String zone,
+      Supplier<List<InetSocketAddress>> upstreams,
+      Duration timeout,
+      boolean everything) {
+    this.zone = zone;
+    this.upstreams = upstreams;
+    this.timeoutMillis = Math.max(1, timeout.toMillis());
+    this.everything = everything;
+  }
+
+  private static Supplier<List<InetSocketAddress>> fixed(List<InetSocketAddress> upstreams) {
     if (upstreams.isEmpty()) {
       throw new IllegalArgumentException("a forwarder needs an upstream");
     }
-    this.zone = zone;
-    this.upstreams = List.copyOf(upstreams);
-    this.timeoutMillis = Math.max(1, timeout.toMillis());
+    List<InetSocketAddress> copy = List.copyOf(upstreams);
+    return () -> copy;
   }
 
   List<InetSocketAddress> upstreams() {
-    return upstreams;
+    return upstreams.get();
   }
 
   /**
    * Whether {@code query} is this forwarder's: a standard query with one question for a name
-   * outside the zone. Anything else — the zone, a malformed query, another opcode — is {@link
-   * TunnelDns.Answers}' to answer.
+   * outside the zone, or for any name in forward mode. Anything else — the zone outside forward
+   * mode, a malformed query, another opcode — is {@link TunnelDns.Answers}' to answer.
    */
   boolean forwards(DnsQuery query) {
     if (!query.opCode().equals(DnsOpCode.QUERY) || query.count(DnsSection.QUESTION) != 1) {
       return false;
     }
     return query.recordAt(DnsSection.QUESTION) instanceof DnsQuestion question
-        && !TunnelDns.inZone(TunnelDns.normalise(question.name()), zone);
+        && (everything || !TunnelDns.inZone(TunnelDns.normalise(question.name()), zone));
   }
 
   /** Forward a UDP query and write the upstream's answer, or SERVFAIL, back to its sender. */
@@ -206,7 +232,7 @@ final class Forwarder {
           deadline.cancel(false);
           inFlight.decrementAndGet();
         });
-    attempt(loop, 0, ask, overTcp, answer, null);
+    attempt(loop, upstreams.get(), 0, ask, overTcp, answer, null);
     return answer;
   }
 
@@ -225,6 +251,7 @@ final class Forwarder {
 
   private void attempt(
       EventLoop loop,
+      List<InetSocketAddress> upstreams,
       int index,
       Ask ask,
       boolean overTcp,
@@ -243,7 +270,7 @@ final class Forwarder {
     Consumer<Throwable> next =
         cause -> {
           if (movedOn.compareAndSet(false, true)) {
-            attempt(loop, index + 1, ask, overTcp, answer, cause);
+            attempt(loop, upstreams, index + 1, ask, overTcp, answer, cause);
           }
         };
     UpstreamHandler handler = new UpstreamHandler(ask.id(), answer, next);
