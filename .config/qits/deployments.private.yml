@@ -95,7 +95,11 @@ volumes: private:wireguard:/work/.wireguard, shared:qits-edge-letsencrypt:/work/
 # the cutover; the word `off` until then (no setting is stored empty): the edge answers itself. Its own name, not
 # QITS_EDGE_DNS_FORWARD_TO, because the overlay edge inherits a different target. qits-edge must hold
 # the row before this file is deployed.
-inherit_settings: QITS_EDGE_DNS_NODE_ADDRESS, QITS_EDGE_ACME_EMAIL, QITS_EDGE_PRIVATE_DNS_FORWARD_TO
+#
+# The fourth is the record writer's switch (qits-3256): `false` once qits-dns writes the zone
+# (QITS_DNS_ZONE_MODE=write), so the two never fight over a name they plan differently; `true` until
+# then and for a rollback. The writer's code goes with qits-3257.
+inherit_settings: QITS_EDGE_DNS_NODE_ADDRESS, QITS_EDGE_ACME_EMAIL, QITS_EDGE_PRIVATE_DNS_FORWARD_TO, QITS_EDGE_DNS_RECORDS_ENABLED
 
 # NOT the public edge's ten minutes (qits-2223). Stop-first means no successor while this task drains,
 # so the drain is downtime for every private name and the tunnel: a stuck drain under the inherited
