@@ -81,7 +81,7 @@
         <!-- qits-deployments' recorded answers, test scope: DeploymentsConsumerPactTest builds the
              private edge's pact on GET /deployments/api/edge-routes/private from them (epic
              qits-2174). Moves like every internal pin, by a qits-maintenance bump. -->
-        <qits.deployments-golden-masters.version>2026.1207.24209</qits.deployments-golden-masters.version>
+        <qits.deployments-golden-masters.version>2026.1207.31644</qits.deployments-golden-masters.version>
         <!-- THE CONSUMER PACTS ConsumerPactVerificationTest verifies (ticket qits-1284): one
              frontend, qits-idp-frontend, through @qits/ui-components' main-navigation call (every
              other was retired with epic qits-3038), and qits-landing-app, each publishing
