@@ -20,9 +20,8 @@ import javax.net.ssl.SSLContext;
 import org.jboss.logging.Logger;
 
 /**
- * Where the edge's Hetzner DNS calls go and what they carry, for both of their users: the
- * certificate's DNS-01 orders ({@link EdgeCertificateManager}) and the zone's address records
- * ({@link HostRecords}).
+ * Where the edge's Hetzner DNS calls go and what they carry, for their one user since qits-3256 D3:
+ * the certificate's DNS-01 orders ({@link EdgeCertificateManager}).
  *
  * <p><b>The base URL</b> is {@link AcmeConfig#hetznerApiUrl()}: by default the qits-egress
  * gateway's {@code hetzner} route, {@code http://<env>-qits-egress:8081/hetzner/v1/} on qits-net

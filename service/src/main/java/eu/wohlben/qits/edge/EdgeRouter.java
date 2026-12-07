@@ -1694,8 +1694,8 @@ public class EdgeRouter {
    * edge, and a terminal one, because a 404 tells a client there is nothing to retry. {@code 421
    * Misdirected Request} (RFC 9110 §15.5.20) says exactly what happened — this server is not the
    * one for that authority, another connection may succeed — see {@link #misdirected}. Since
-   * qits-2273 the public zone answers such a name with the tunnel address too ({@link
-   * HostRecords}), so what still lands here is a resolver's cached or filtered answer.
+   * qits-2273 the public zone answers such a name with the tunnel address too (qits-dns writes it
+   * since qits-3256), so what still lands here is a resolver's cached or filtered answer.
    *
    * <p><b>Only on a {@link ExposureClass#PUBLIC} edge</b>, the one class whose withdrawals are
    * private deployments'; {@code NavigationRoute} reads them on that class alone for the same
@@ -1717,8 +1717,8 @@ public class EdgeRouter {
    * edge pushes and pulls every seed image through {@code registry.qits.<domain>} before the
    * deployer has published anything. Once a table says the application is private, though, the
    * public edge would dial an alias that no longer resolves on qits-net. So the table's withdrawal
-   * wins, and the name is the {@code 421} every private app's name is. {@link HostRecords} already
-   * gives a private withdrawal the tunnel address over the label's public CNAME.
+   * wins, and the name is the {@code 421} every private app's name is. The public zone (qits-dns)
+   * already gives a private withdrawal the tunnel address over the label's public CNAME.
    */
   static boolean platformLabelWithdrawnToPrivateEdge(
       HostEnvironments.Route named,

@@ -3,6 +3,7 @@ package eu.wohlben.qits.edge.acme;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -40,11 +41,11 @@ class HetznerRouteTest {
     AtomicReference<HetznerRoute.Hop> hop =
         new AtomicReference<>(
             new HetznerRoute.Hop(HetznerApi.defaultClient(), byCertificate, null));
-    HetznerAddressRecords records = new HetznerAddressRecords(hop::get, "wohlben.eu");
+    HetznerApi records = new HetznerApi(new ObjectMapper(), hop::get, "wohlben.eu");
 
-    records.owned();
+    records.send("GET", records.rrsets(), null);
     hop.set(new HetznerRoute.Hop(HetznerApi.defaultClient(), byBearer, () -> "qits-jwt"));
-    records.owned();
+    records.send("GET", records.rrsets(), null);
 
     assertThat(seen).containsExactly("8082 none", "8081 Bearer qits-jwt");
   }
@@ -52,10 +53,13 @@ class HetznerRouteTest {
   @Test
   void aBlankBearerIsStillARefusal() throws Exception {
     URI api = serve("8081");
-    HetznerAddressRecords records =
-        new HetznerAddressRecords(
-            HetznerRoute.fixed(HetznerApi.defaultClient(), api, () -> " "), "wohlben.eu");
-    assertThatThrownBy(records::owned).hasMessageContaining("no bearer");
+    HetznerApi records =
+        new HetznerApi(
+            new ObjectMapper(),
+            HetznerRoute.fixed(HetznerApi.defaultClient(), api, () -> " "),
+            "wohlben.eu");
+    assertThatThrownBy(() -> records.send("GET", records.rrsets(), null))
+        .hasMessageContaining("no bearer");
     assertThat(seen).isEmpty();
   }
 

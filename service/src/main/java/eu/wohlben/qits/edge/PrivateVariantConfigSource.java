@@ -25,13 +25,13 @@ import org.eclipse.microprofile.config.spi.ConfigSource;
  * override any single value.
  *
  * <p><b>The private edge may write</b> (qits-2784): it states no {@code qits.edge.acme.enabled}, so
- * {@code application.properties}' {@code %prod} true and production mode apply, and its host
- * records are on by default. Whether it actually writes DNS and orders certificates is the writer
- * gate's, {@link HetznerAccess#writer()}: only while qits-egress' alias resolves on qits-private,
- * which is after qits-2745. Its certificate lands on the shared {@code qits-edge-letsencrypt}
- * volume, which it mounts read-write, under the volume's ACME lease ({@link AcmeLease}). The
- * OVERLAY edge never writes: its map states {@code qits.edge.acme.enabled=false} and {@code
- * qits.edge.dns.records.enabled=false}, and it mounts the volume read-only.
+ * {@code application.properties}' {@code %prod} true and production mode apply. Whether it actually
+ * orders certificates is the writer gate's, {@link HetznerAccess#writer()}: only while qits-egress'
+ * alias resolves on qits-private, which is after qits-2745. Its certificate lands on the shared
+ * {@code qits-edge-letsencrypt} volume, which it mounts read-write, under the volume's ACME lease
+ * ({@link AcmeLease}). The OVERLAY edge never writes: its map states {@code
+ * qits.edge.acme.enabled=false}, and it mounts the volume read-only. No edge writes address records
+ * since qits-3256 D3: qits-dns does.
  *
  * <p><b>Read at runtime, every time.</b> Registered through {@code
  * META-INF/services/org.eclipse.microprofile.config.spi.ConfigSource}, which Quarkus discovers at
@@ -54,13 +54,13 @@ import org.eclipse.microprofile.config.spi.ConfigSource;
  * edge that serves {@code qits-private} alone — DNS and HTTP for the containers on that overlay
  * ({@code .config/qits/deployments.overlay.yml}). Its values are the private ones ({@link
  * #OVERLAY}) but these: no tunnel view, and qits-observability by its public name. It adds {@code
- * qits.edge.acme.enabled=false} and {@code qits.edge.dns.records.enabled=false}, because it is
- * never a writer (qits-2784), and {@code qits.edge.dns.service-alias}, its own wire alias, which
- * {@code TunnelDns} resolves to the swarm VIP it answers routed names with, so a caller survives
- * the task it asked being replaced. Since qits-2816 it also dials qits-certificates' two doors by
- * wire alias, because it is the resolver edge and a private name resolves for it to the tunnel
- * address. The source is one class answering per variant rather than two, because the two maps
- * differ in a handful of lines and must not drift apart in the others.
+ * qits.edge.acme.enabled=false}, because it is never a writer (qits-2784), and {@code
+ * qits.edge.dns.service-alias}, its own wire alias, which {@code TunnelDns} resolves to the swarm
+ * VIP it answers routed names with, so a caller survives the task it asked being replaced. Since
+ * qits-2816 it also dials qits-certificates' two doors by wire alias, because it is the resolver
+ * edge and a private name resolves for it to the tunnel address. The source is one class answering
+ * per variant rather than two, because the two maps differ in a handful of lines and must not drift
+ * apart in the others.
  *
  * <p><b>Who reads qits-events</b> (qits-2773). {@code application.properties} turns the bus off for
  * the deployed public edge ({@code %prod.qits.eventstream.enabled=false}, catch-up not required):
@@ -174,11 +174,9 @@ public class PrivateVariantConfigSource implements ConfigSource {
     // NO PULL from the public edge's host any more (qits-3262): the public edge is stripped and
     // serves nothing, so there is nothing of interest in its buffer. qits.edge.telemetry.pull-url
     // stays a key an operator may set.
-    // The deployer's door the private edge fetches its route table from at start (epic qits-2174),
-    // and the PUBLIC table from on every host-records pass (qits-2784): both are on qits-private,
-    // so
-    // the internal alias is the right address here. The public edge states no url and never
-    // fetches.
+    // The deployer's API the private edge fetches its route table from at start (epic qits-2174):
+    // it is on qits-private, so the internal alias is the right address here. The public edge
+    // states no url and never fetches.
     values.put("qits.edge.routes.url", "http://${QITS_ENVIRONMENT:dev}-qits-deployments:8080");
     // qits-trust-core's two pollers, ON for the edges on qits-private alone (qits-2816). The public
     // edge turns both off in application.properties: it sits on qits-net, where no private host is
@@ -230,7 +228,6 @@ public class PrivateVariantConfigSource implements ConfigSource {
     overlay.remove("qits.edge.dns.tunnel-view-port");
     // Never a writer (qits-2784): it mounts the letsencrypt volume read-only and holds no grant.
     overlay.put("qits.edge.acme.enabled", "false");
-    overlay.put("qits.edge.dns.records.enabled", "false");
     // Its own wire alias on qits-private, `<env>-<application>` as the deployer composes it:
     // resolved
     // through this container's resolver, it is the service's VIP, which outlives every task behind

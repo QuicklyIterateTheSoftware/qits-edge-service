@@ -145,6 +145,33 @@ class NativeConfigResolutionTest {
   }
 
   @Test
+  void theRetiredRecordSettingsStillSetOnAnEdgeBreakNothing() throws Exception {
+    // qits-3256 D3: no edge reads QITS_EDGE_DNS_NODE_ADDRESS or QITS_EDGE_DNS_RECORDS_ENABLED any
+    // more. The bootstrap's seed edge, or a deployment from before, may still carry them: the
+    // mappings must start all the same, with unknown keys refused, and no source here may state
+    // either key.
+    for (Map<String, String> edge : List.of(PRIVATE_EDGE, SEED_EDGE, OVERLAY_EDGE)) {
+      Map<String, String> env = new HashMap<>(edge);
+      env.put("QITS_EDGE_DNS_NODE_ADDRESS", "46.224.171.33");
+      env.put("QITS_EDGE_DNS_RECORDS_ENABLED", "false");
+      SmallRyeConfig config = mapped(runtimeValues(), env);
+      EdgeConfig mapped = config.getConfigMapping(EdgeConfig.class);
+      assertEquals("wohlben.eu", mapped.domain(), edge.toString());
+      for (var source : config.getConfigSources()) {
+        if (source instanceof EnvConfigSource) {
+          continue;
+        }
+        for (String key : source.getPropertyNames()) {
+          assertFalse(
+              key.startsWith("qits.edge.dns.node-address")
+                  || key.startsWith("qits.edge.dns.records"),
+              key + " in " + source.getName());
+        }
+      }
+    }
+  }
+
+  @Test
   void thePublicEdgeKeepsThePropertiesInTheNativeImage() throws Exception {
     SmallRyeConfig config = config(runtimeValues(), 0, PUBLIC_EDGE);
     assertEquals("false", config.getRawValue("qits.edge.public.enabled"));
@@ -172,6 +199,33 @@ class NativeConfigResolutionTest {
         builder.withSources(factory);
       }
     }
+    return builder.build();
+  }
+
+  /**
+   * {@link #config} at ordinal 0 with every {@code qits.edge} mapping of this module, unknown keys
+   * refused: a properties or variant line for a retired key fails here.
+   */
+  static SmallRyeConfig mapped(Map<String, String> file, Map<String, String> env) {
+    SmallRyeConfigBuilder builder =
+        new SmallRyeConfigBuilder()
+            .addDefaultInterceptors()
+            .withMapping(EdgeConfig.class)
+            .withMapping(AuthConfig.class)
+            .withMapping(CertificatesConfig.class)
+            .withMapping(WireguardConfig.class)
+            .withMapping(SessionsConfig.class)
+            .withMapping(AcmeConfig.class)
+            .withMapping(IdpConfig.class)
+            .withMapping(eu.wohlben.qits.edge.dns.TunnelDnsConfig.class)
+            .withValidateUnknown(true)
+            .withConverter(
+                java.time.Duration.class,
+                200,
+                new io.quarkus.runtime.configuration.DurationConverter())
+            .withSources(new PropertiesConfigSource(file, "Runtime Values", 0))
+            .withSources(new EnvConfigSource(env, 300))
+            .withSources(new PrivateVariantConfigSource(env::get));
     return builder.build();
   }
 

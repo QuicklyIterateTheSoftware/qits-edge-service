@@ -129,9 +129,8 @@ deploy, and on each observation pass while the edge reports an older version.
 The platform labels are code for a second reason (qits-1403): the edge's own project and peer
 catch-ups dial qits-events, and qits-events fetches the keys it checks that call's token with from
 `https://idp.qits.<domain>/idp/jwks` — through the edge — so `idp` can never wait for anything the
-edge has not got yet. `HostRecords` decides nothing until a table is actually loaded: a public
-edge that has never received one knows of no host, and deleting their DNS records on that
-word would be a wrong answer published to the internet.
+edge has not got yet. Nothing withdraws on a table's word until one is actually loaded
+(`EdgeRoutes.tableLoaded`).
 
 ### Which edge reads qits-events (qits-2773)
 
@@ -756,114 +755,18 @@ the event loop, and answers a routed name with that address — only an IPv4 add
 the query arrived on is the answer, as before. qits-edge-private states no alias and keeps answering
 its task address on the overlay and `100.96.0.1` on the tunnel.
 
-### Host records in public DNS (qits-2273, qits-2292)
+### Host records in public DNS: qits-dns writes them (qits-3256 D3)
 
-**The edge owns every public name.** Until qits-2292 the public names resolved only because a person
-had typed wildcards into the zone (`@`, `*`, `*.dev`, `*.*`, `*.*.*`, `*.*.*.*`, and since qits-2280
-`qits` and `*.qits`). Nothing in the platform wrote them, so a fresh zone resolved nothing, and a
-made-up name such as `x.qits.wohlben.eu` got a TLS handshake and a 404. Worse, one exact name below
-a wildcard turns its parent into an empty non-terminal the wildcard stops answering for (RFC 4592):
-that mix caused the qits-2273 and qits-2280 outages, and the "shadow" records written to paper over
-it are gone. Now every host has an exact record, the edge writes no wildcard, and an unknown name is
-NXDOMAIN.
+The edge no longer writes the public zone's address records. `HostRecords`, the Hetzner address
+records client, the tunnel-address projection (`PrivateEdgeAddressSubscriber`) and the settings
+`QITS_EDGE_DNS_NODE_ADDRESS` and `QITS_EDGE_DNS_RECORDS_ENABLED` are gone: qits-dns writes `node`,
+the apex, every public host and every private host. The edge's Hetzner route (`HetznerAccess`,
+qits-egress' `hetzner` grant) stays for the certificate's DNS-01 TXT records while ordering is on
+(qits-3257). The table `edge_private_edge_address` stays in the database, unused, so a release
+before this one can still run on it.
 
-**What is written** (`HostRecords`), in the public zone (`QITS_DOMAIN`, e.g. `wohlben.eu`), TTL 60:
-
-| Name | Type | Value | Label |
-| --- | --- | --- | --- |
-| `node.<domain>` | `A` (+ `AAAA`) | the node address, `QITS_EDGE_DNS_NODE_ADDRESS` | `qits-exposure=public` |
-| `<domain>` (the apex, `@`) | `A` (+ `AAAA`) | the node address — an apex cannot hold a CNAME | `qits-exposure=public` |
-| every public host, e.g. `ci.dev.qits.<domain>` | `CNAME` | `node.<domain>.` | `qits-exposure=public` |
-| every project door `<project>.<domain>`, and `<env>.<project>.<domain>` for a project with environments | `CNAME` | `node.<domain>.` | `qits-exposure=public` |
-| every private host, e.g. `projects.qits.<domain>` | `A` | the tunnel address, `100.96.0.1` | `qits-exposure=private` |
-
-The public hosts are the ones the served route table publishes (`EdgeRoutes.applicationHosts`) plus
-the `PlatformApps` labels the edge answers from code (`idp`, `registry`),
-composed for every served environment and every known project exactly as the navigation document
-composes them (`EnvironmentAuthority.hostOrigin`): `<host>.<project>.<domain>` for an env-less
-project in the default environment, `<host>.<env>.<project>.<domain>` for one with environments, and
-`landing` is the door itself. The private hosts are composed the same way from the `private`
-withdrawals (`EdgeRoutes.withdrawnHosts`); their value is the newest
-`PrivateEdgeAnnounced.tunnelAddress` (any `/prefix` stripped), projected by
-`PrivateEdgeAddressSubscriber` (consumer `edge-private-edge-address`, replayed from the epoch) into
-`edge_private_edge_address` (V14); with several private edges the newest announcement overall wins.
-A renamed host needs no special code: the old name leaves the route table and its record is deleted.
-The DNS-01 TXT at `_acme-challenge.<name>` is a different name and sits beside a CNAME untouched.
-
-**The node address is the bootstrap's input.** `QITS_EDGE_DNS_NODE_ADDRESS`
-(`qits.edge.dns.node-address`) is a comma-separated list of IPv4 and/or IPv6 literals —
-`46.224.171.33` on the estate — and `qits-bootstrap-cli` sets it from its `--public-ip` through the
-deployment settings (qits-2293). It is never looked up or derived. So a new domain needs exactly two
-things: the Hetzner token (held by qits-egress, or the seed edge's swarm secret on a cold boot) and the
-node address; the edge writes everything else. Without an address the edge writes and deletes no public record and says so once at INFO; the
-private records do not need it. Likewise without a tunnel address the private records are neither
-written nor deleted, and the public ones still are. A project with the slug `node` would make its
-door a CNAME to itself, so while one exists no node record and no CNAME is written, with a WARN.
-
-**Order is the safety.** Every lookup comes before any write: the owned records are listed once per
-pass (every page, `type` A, AAAA and CNAME, `label_selector=qits-exposure in (private,public)`), and a
-name is looked up only when it is missing from that list — Hetzner allows 3600 requests an hour per
-token. A pass that cannot list or read the zone writes and deletes nothing. Then the node record; a
-CNAME only once the node is in place; the apex. Deletes come only after every create and set. A
-**type switch** at one name — an application that turns from private to public or back, or the old
-`qits` door `A` that is now a CNAME — is a delete and a create back to back in the same pass, logged:
-Hetzner refuses a CNAME beside an `A`, and the zone's negative TTL is an hour, so the gap must never
-be split across passes. A failed create is retried on the next trigger.
-
-**What it never touches.** Only RRSets labelled `qits-exposure` (`public` or `private`) are written or
-deleted; the label is checked again on each one, whatever the API's selector returned. Before a
-create the name is looked up, and an UNLABELLED record of a conflicting type there — a record a person
-made — is a WARN and the name is skipped. The migration below is the one exception.
-
-**The migration off the hand-made records** runs inside the normal pass and is idempotent:
-
-- owned shadow records (labelled `private`, e.g. `qits` and `*.qits`) are no longer wanted: a shadow at
-  a door is switched to its CNAME, the rest deleted — a wildcard, or anything with names below it,
-  only once every desired name below it is in place;
-- an unlabelled `A` at a name that is now a CNAME (the hand-made `qits` of qits-2280) is switched,
-  and an unlabelled `*.<project>` wildcard directly under a project door (`*.qits`) is deleted, each
-  only once every desired name below it is in place;
-- the hand-made apex `A` is adopted — its label set to `public` — when its values are the node
-  address, and left alone with a WARN when they are not;
-- `*`, `*.dev`, `*.*`, `*.*.*`, `*.*.*.*` and every other unlabelled record are never touched. One
-  INFO per boot names the root wildcards still there as no longer needed; the owner decides.
-
-**Who writes.** The edge on whose network qits-egress' alias resolves — see [Two
-writers](#two-writers-qits-2784) — through the same base URL and bearer its DNS-01 orders use
-(`HetznerAccess`, see [Who holds the Hetzner token](#who-holds-the-hetzner-token-qits-2617)), whether
-or not ACME is enabled. The other edge is dormant and says so once at INFO; the overlay edge never
-writes (`qits.edge.dns.records.enabled=false`). An edge with no Hetzner token is not inactive, it
-writes through qits-egress. The private
-edge's tunnel responder (`TunnelDns`) is unrelated and unchanged.
-
-**When.** A debounced reconcile (5 s) is requested whenever a route table is served — the cached
-one at boot and every newer one stored — when a new tunnel address is announced, and once the
-project projection reaches the log head at start; a 10-minute schedule is the backstop. Nothing is
-deleted before a route table is loaded and the project projection is authoritative. Until then a
-**seed pass** (qits-2293) creates or sets only the names code knows — the node, the apex and the
-`PlatformApps` CNAMEs (`registry`, `idp`, e.g. `registry.qits.<domain>`) — and
-deletes nothing, switches no type and skips a hand-made record with the same WARN, so a fresh
-bootstrap's wait for `registry.qits.<domain>`, which runs before any deploy pushes a table, can pass;
-it logs `host records seeded: …`. A
-reconcile that changed something logs one INFO line, `host records reconciled: created …, set …,
-labelled …, switched …, deleted …`; a Hetzner or qits-egress failure is a WARN with the authority that
-answered, its status and its body (no bearer is ever logged) and is retried on the next trigger — routing and event consumption never see it.
-
-**What it means for clients.**
-
-- Every public name is a CNAME to `node.<domain>`, and a name nobody serves is NXDOMAIN rather than a
-  404 from the edge — once the hand-made wildcards are gone.
-- Private names are visible in the public zone, and unreachable without the tunnel: `100.96.0.1`
-  routes nowhere off it. Nothing behind them changes; authentication is still on every door.
-- Off the tunnel a private name TIMES OUT (a connect to `100.96.0.1` that never answers) instead
-  of reaching the public edge's `421` page. The `421` is still answered when a resolver cached a
-  public answer from before the record existed, or filtered the `100.x` answer.
-- **DNS-rebind protection drops the private answers.** dnsmasq ≥ 2.93 (OpenWrt 25.12) discards
-  answers in `100.64.0.0/10` by default, and a FRITZ!Box with rebind protection may do the same, so a
-  client behind such a router gets no address for a private name from the public zone. The remedy is
-  a person adding the zone (e.g. `qits.wohlben.eu`) to the router's rebind exceptions — on a
-  FRITZ!Box: Heimnetz → Netzwerk → Netzwerkeinstellungen → DNS-Rebind-Schutz. The tunnel resolver
-  `100.96.0.1` (split DNS) answers the same names on the tunnel and is unaffected either way.
+A cold boot: the bootstrap's seed edge wrote `registry.qits` and the apex itself. From this
+release on it does not, so a bootstrap must seed qits-dns first (qits-3256 D6).
 
 ## What it does not do — the non-goals, on purpose
 
@@ -1114,7 +1017,6 @@ a file.
 | `qits.edge.dns.forward-to` | `QITS_EDGE_DNS_FORWARD_TO` | — | Forward mode (qits-3256): a `host:port`; set, every DNS socket relays every query to it (looked up every 5 s, 2 s timeout, then SERVFAIL) — see *The private edge* |
 | — | `QITS_EDGE_PRIVATE_DNS_FORWARD_TO` | empty | A qits-edge setting the private variant inherits and turns into `qits.edge.dns.forward-to` (qits-3256); `off` or empty is off |
 | — | `QITS_EDGE_OVERLAY_DNS_FORWARD_TO` | empty | A qits-edge setting the overlay variant inherits and turns into `qits.edge.dns.forward-to` (qits-3256); `off` or empty is off |
-| `qits.edge.dns.node-address` | `QITS_EDGE_DNS_NODE_ADDRESS` | — | The node's public address, IPv4 and/or IPv6 literals comma separated; the public edge writes it as `node.<domain>` and the apex, and every public name as a CNAME to `node.<domain>.`. Set by `qits-bootstrap-cli` (qits-2293); empty, no public record is written or deleted — see *Host records in public DNS* |
 | `qits.edge.listen.allowed-local-cidrs` | `QITS_EDGE_LISTEN_ALLOWED_LOCAL_CIDRS` | — (any) | Local addresses a connection may arrive on, as CIDR blocks; set, anything else is closed before routing and the loopback is always added |
 | `qits.edge.wireguard.peers` | `QITS_EDGE_WIREGUARD_PEERS` | — | Static peers, `name:base64PublicKey:tunnelIp` comma separated; names the caller in the private edge's peer log. A malformed entry is dropped with a WARN |
 | `qits.edge.peer-log.overlay-cidr` | `QITS_EDGE_PEER_LOG_OVERLAY_CIDR` | `10.231.0.0/20` | The `qits-private` overlay; a remote inside it is `peer=overlay` |
@@ -1714,18 +1616,13 @@ alias resolves only on the service's own networks, so the writer follows egress:
   New ids are UUIDv7: mint them with `eu.wohlben.qits.id.Ids.newId()` — `AcmeLease`'s lease owner,
   `PemCertificateStore`'s generation dir and `TelemetryBuffer`'s epoch all do. `UUID.randomUUID()`
   only for secrets, nonces or kept prefixes, under `@RandomUuid` (qits-2910).
-- **One plan.** The private edge plans host records from the **public** route table, fetched each
-  pass from `GET ${qits.edge.routes.url}/deployments/api/edge-routes/public`, so an overlap writes
-  the same RRsets. A fetch that fails or is refused makes the pass a seed pass: it writes, and
-  deletes nothing.
-- **Kill switches.** `QITS_EDGE_ACME_ENABLED=false` and `QITS_EDGE_DNS_RECORDS_ENABLED=false` on the
-  public edge; the private edge has no settings of its own, so its kill switch is a redeploy of the
-  previous version.
+- **Kill switch.** `QITS_EDGE_ACME_ENABLED=false`; the private edge inherits qits-edge's row
+  (qits-3257 C1).
 
 #### Who holds the Hetzner token (qits-2617)
 
-Every Hetzner call — the DNS-01 TXT (`HetznerDnsChallengeProvider`) and the host records
-(`HetznerAddressRecords`), all on `zones/<zone>/rrsets` — goes to
+Every Hetzner call — the DNS-01 TXT (`HetznerDnsChallengeProvider`) on `zones/<zone>/rrsets`, the
+only one since qits-3256 D3 — goes to
 `qits.edge.acme.hetzner-api-url` (`QITS_EDGE_ACME_HETZNER_API_URL`) with the bearer `HetznerAccess`
 decides per pass:
 
@@ -1784,8 +1681,7 @@ egress file not yet in the deployer's table, or the public edge writing while it
 `QITS_EGRESS_SECRET_HETZNER_DNS` exists, 503 without a grant table; a 4xx from Hetzner comes back
 through it unchanged. Each is thrown with the method, the path, the authority that answered, the
 status and the body (no secret in either), and handled exactly like a Hetzner error: the certificate
-reconcile logs it at ERROR and keeps the current certificate until its next run, `HostRecords` at
-WARN until its next trigger.
+reconcile logs it at ERROR and keeps the current certificate until its next run.
 
 ### Deployment
 

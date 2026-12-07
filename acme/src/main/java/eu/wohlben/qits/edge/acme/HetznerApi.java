@@ -12,10 +12,10 @@ import java.time.Duration;
 import java.util.Locale;
 
 /**
- * The HTTP half of Hetzner Cloud's RRSet API that {@link HetznerDnsChallengeProvider} (TXT) and
- * {@link HetznerAddressRecords} (A, AAAA, CNAME) share: one base URL, one bearer, one zone, one
- * request shape. It answers the raw response and judges nothing, so each caller keeps its own
- * refusal.
+ * The HTTP half of Hetzner Cloud's RRSet API that {@link HetznerDnsChallengeProvider} (TXT) uses:
+ * one base URL, one bearer, one zone, one request shape. It answers the raw response and judges
+ * nothing, so the caller keeps its own refusal. The address records are qits-dns' since qits-3256
+ * D3.
  *
  * <p><b>The base URL is the caller's</b> ({@code qits.edge.acme.hetzner-api-url}, qits-2617): the
  * qits-egress gateway's {@code http://<env>-qits-egress:8081/hetzner/v1/} on the deployed edge,

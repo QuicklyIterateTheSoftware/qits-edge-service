@@ -40,7 +40,8 @@ class PrivateVariantConfigSourceTest {
         source.getValue("qits.edge.acme.enabled"),
         "the private edge may order (qits-2784): application.properties' %prod true stands");
     assertNull(
-        source.getValue("qits.edge.dns.records.enabled"), "and may write host records, by default");
+        source.getValue("qits.edge.dns.records.enabled"),
+        "no edge writes host records (qits-3256)");
     assertEquals(
         "http://${QITS_ENVIRONMENT:dev}-qits-idp:8080/idp",
         source.getValue("qits.edge.idp.dial-url"),
@@ -245,7 +246,7 @@ class PrivateVariantConfigSourceTest {
         source.getValue("qits.edge.listen.allowed-local-cidrs"),
         "the overlay alone, no tunnel block");
     assertEquals("false", source.getValue("qits.edge.acme.enabled"), "never a writer (qits-2784)");
-    assertEquals("false", source.getValue("qits.edge.dns.records.enabled"));
+    assertNull(source.getValue("qits.edge.dns.records.enabled"), "no such key (qits-3256 D3)");
     assertEquals(
         "http://${QITS_ENVIRONMENT:dev}-qits-idp:8080/idp",
         source.getValue("qits.edge.idp.dial-url"),
@@ -284,7 +285,7 @@ class PrivateVariantConfigSourceTest {
     assertEquals(
         "${QITS_ENVIRONMENT:dev}-${QITS_APPLICATION:qits-edge-overlay}",
         source.getValue("qits.edge.dns.service-alias"));
-    assertEquals(25, source.getPropertyNames().size());
+    assertEquals(24, source.getPropertyNames().size());
     assertEquals(source.getPropertyNames(), source.getProperties().keySet());
     assertEquals(
         "${QITS_ENVIRONMENT:dev}-${QITS_APPLICATION:qits-edge-private}",

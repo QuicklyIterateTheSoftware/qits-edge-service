@@ -7,8 +7,8 @@ import java.util.Optional;
 
 /**
  * The one reading of the Hetzner DNS token, which {@link HetznerAccess} turns into the bearer for
- * both of its users: the certificate's DNS-01 orders ({@link EdgeCertificateManager}) and the
- * zone's address records ({@link HostRecords}, qits-2273 and qits-2292).
+ * the certificate's DNS-01 orders ({@link EdgeCertificateManager}). The zone's address records are
+ * qits-dns' since qits-3256 D3.
  *
  * <p><b>Only the SEED edge has one</b> (qits-2617): the edge a bootstrap starts from its stack
  * file, which calls api.hetzner.cloud directly because qits-egress does not exist yet. The deployed

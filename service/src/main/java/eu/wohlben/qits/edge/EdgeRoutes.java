@@ -216,8 +216,7 @@ public class EdgeRoutes {
 
   /**
    * A view of {@code table} as the PUBLIC edge serves it, withdrawals included, detached from this
-   * process's own served table — what the private edge plans the public zone's records from
-   * (qits-2784, {@link HostRecords.PublicTable#fetched}).
+   * process's own served table. Used by the suites since the host records left (qits-3256 D3).
    *
    * @param table a table {@link RouteTables#problem} found nothing wrong with for the public edge
    */
@@ -253,7 +252,7 @@ public class EdgeRoutes {
 
   /**
    * Whether a table is loaded at all — what anything that withdraws or deletes on the table's word
-   * asks ({@link HostRecords}), since an edge that never received one knows nothing yet.
+   * asks, since an edge that never received one knows nothing yet.
    */
   public boolean tableLoaded() {
     return version != null;

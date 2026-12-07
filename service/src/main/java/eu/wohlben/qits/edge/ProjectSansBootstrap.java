@@ -49,9 +49,6 @@ public class ProjectSansBootstrap {
   /** Counted for the log line when no catch-up runs (qits-2773); null under the suites'. */
   @Inject EdgeProjects projects;
 
-  /** Asked for a reconcile at the head (qits-2273); null under the suites' own constructor. */
-  @Inject HostRecords hostRecords;
-
   /**
    * Whether this edge reads qits-events at all: false on the deployed public edge (qits-2773) and
    * in the suites that turn qits-eventstream off.
@@ -137,10 +134,6 @@ public class ProjectSansBootstrap {
             "project SAN projection caught up to qits-events (%d frame(s) handled)",
             result.handled());
         certificates.requestReconcile();
-        // The project tiers are an input to the private host names too (qits-2273).
-        if (hostRecords != null) {
-          hostRecords.requestReconcile();
-        }
         return;
       }
       LOG.warnf("project SAN projection is not ready (%s); retrying in %s", result.status(), retry);

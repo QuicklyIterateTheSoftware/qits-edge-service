@@ -6,8 +6,9 @@
 # it as the bearer.
 #
 # hetzner: qits-egress is private (qits-2745), so its alias resolves on qits-private and this edge is
-# the writer (HetznerAccess.writer): the zone's host records (HostRecords) and the certificate's DNS-01
-# TXT records (HetznerDnsChallengeProvider), all on zones/<zone>/rrsets. It dials
+# the writer (HetznerAccess.writer): the certificate's DNS-01 TXT records (HetznerDnsChallengeProvider)
+# on zones/<zone>/rrsets. The zone's host records left the edge with qits-3256 D3 (qits-dns writes
+# them); the methods stay as they were so a release before this one still works. It dials
 # https://<env>-qits-egress:8082/hetzner/v1/ by its workload certificate, no bearer (on a cold boot,
 # before it holds one, http://<env>-qits-egress:8081/hetzner/v1/ with its qits client's token); the
 # gateway forwards to https://api.hetzner.cloud/v1/, so the target carries no /v1. The public edge

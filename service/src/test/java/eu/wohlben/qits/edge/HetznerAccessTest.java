@@ -263,23 +263,4 @@ class HetznerAccessTest {
     assertTrue(edge.writer(), "egress moved here: this edge takes over on its next pass");
     assertEquals(List.of("dev-qits-egress", "dev-qits-egress"), asked, "asked on every pass");
   }
-
-  @Test
-  void aDormantPrivateEdgeMakesNoHetznerCallForHostRecords() throws Exception {
-    // The gate in front of the zone: HostRecords asks writer() before it builds a zone client.
-    HetznerAccess edge = access(Map.of("QITS_ENVIRONMENT", "dev")).resolvingWith(host -> false);
-    List<String> zones = new ArrayList<>();
-    HostRecordsTest.Estate estate = new HostRecordsTest.Estate();
-    estate.node = List.of("46.224.171.33");
-    estate.writer = edge.writer();
-    new HostRecords(
-            estate,
-            (bearer, domain) -> {
-              zones.add(domain);
-              return new HostRecordsTest.FakeZone();
-            },
-            Duration.ofDays(1))
-        .reconcile();
-    assertEquals(List.of(), zones, "no zone client, so no Hetzner call");
-  }
 }
