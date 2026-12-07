@@ -115,6 +115,9 @@ public class RouteTables {
   /** Refused whole; the held table is unchanged. */
   public record Invalid(String reason) implements Outcome {}
 
+  /** A dry run ({@link #check}) found nothing wrong; nothing was stored. */
+  public record Valid(String edge, long version) implements Outcome {}
+
   /** The table name this edge answers for: {@code private} on the private edge, else public. */
   String edge() {
     return edgeOf(config.exposure());
@@ -214,6 +217,38 @@ public class RouteTables {
       return refused(null, "the body is not a JSON object");
     }
     return offer(table);
+  }
+
+  /** {@link #check(JsonObject)}, from the raw body; a body that is not a JSON object is invalid. */
+  public Outcome check(String body) {
+    JsonObject table;
+    try {
+      table = new JsonObject(body == null ? "" : body);
+    } catch (DecodeException | ClassCastException unreadable) {
+      return new Invalid("the body is not a JSON object");
+    }
+    return check(table);
+  }
+
+  /**
+   * The dry run of {@link #offer} (qits-3186): whether this edge would accept the table, judged by
+   * the very rules a push is, against this edge's own config — and nothing stored, nothing served,
+   * no version compared. qits-deployments asks before it applies a deployment that would change a
+   * table, so a deployment the edge would refuse fails instead of going live with an edge that
+   * keeps routing the old table. A refusal here is the caller's question answered, not this edge's
+   * error, so it logs at INFO.
+   */
+  public Outcome check(JsonObject table) {
+    Object rawVersion = table.getValue("version");
+    long version = rawVersion instanceof Number number ? number.longValue() : 0;
+    String reason = problem(table, edge(), config.environments(), config.exposure(), config.apps());
+    if (reason != null) {
+      LOG.infof(
+          "route table %s would be refused: %s",
+          version == 0 ? "(no version)" : String.valueOf(version), reason);
+      return new Invalid(reason);
+    }
+    return new Valid(edge(), version);
   }
 
   /**

@@ -163,6 +163,63 @@ paths:
             Retry-After:
               schema:
                 type: integer
+  /edge-route-table/check:
+    post:
+      operationId: checkEdgeRouteTable
+      summary: "Whether this edge would accept a route table, without storing it (qits-3186)."
+      description: "The dry run of putEdgeRouteTable, for the same caller: the table\
+        \ is validated whole by the same rules, against this edge's own configuration,\
+        \ and nothing is stored or served; no version is compared. qits-deployments\
+        \ asks before it applies a deployment that would change a table, and fails\
+        \ the deployment with the reason when the edge would refuse it."
+      security:
+      - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EdgeRouteTable"
+      responses:
+        "200":
+          description: This edge would accept the table. Cache-Control is no-store.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - edge
+                - version
+                properties:
+                  edge:
+                    type: string
+                    enum:
+                    - public
+                    - private
+                    description: The table name this edge answers for.
+                  version:
+                    type: integer
+                    format: int64
+                    description: The checked table's version.
+        "403":
+          description: Not qits-deployments' own service bearer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EdgeRouteTableError"
+        "422":
+          description: "This edge would refuse the table whole, for the reason given."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EdgeRouteTableError"
+        "503":
+          description: The identity provider could not be reached to vouch for the
+            credential. Retry-After is set.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
 components:
   securitySchemes:
     bearer:

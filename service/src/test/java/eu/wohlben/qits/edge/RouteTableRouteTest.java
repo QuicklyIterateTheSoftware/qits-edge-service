@@ -29,8 +29,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * {@code PUT/GET /edge-route-table} on a running edge (qits-2174): who may push and read, the
- * version rule, a refused table keeping the held one, and the GET's shape. The edge under test is
- * the public one, so it also proves the public edge never fetches.
+ * version rule, a refused table keeping the held one, and the GET's shape; and its dry run, {@code
+ * POST /edge-route-table/check} (qits-3186). The edge under test is the public one, so it also
+ * proves the public edge never fetches.
  */
 @QuarkusTest
 @WithTestResource(StubGateways.class)
@@ -221,6 +222,42 @@ class RouteTableRouteTest {
   }
 
   @Test
+  void theCheckJudgesATableAsAPushWouldAndStoresNothing() throws Exception {
+    // qits-3186: the deployer asks before it applies a deployment that would change a table.
+    assertEquals(204, put(table(100).encode(), publisher()).statusCode());
+
+    HttpResponse<String> valid = check(table(200).encode(), publisher());
+    assertEquals(200, valid.statusCode(), valid.body());
+    assertEquals(
+        new JsonObject().put("edge", "public").put("version", 200L), new JsonObject(valid.body()));
+
+    // Not newer than the held one is still a valid table: the check compares no version.
+    assertEquals(200, check(table(1).encode(), publisher()).statusCode());
+
+    JsonObject invalid = table(300);
+    invalid.getJsonArray("applications").getJsonObject(0).put("browserHost", "dev");
+    HttpResponse<String> refused = check(invalid.encode(), publisher());
+    assertEquals(422, refused.statusCode(), refused.body());
+    String error = new JsonObject(refused.body()).getString("error");
+    assertTrue(error.contains("is an environment name"), error);
+    assertEquals(422, check("not json", publisher()).statusCode());
+
+    assertEquals(100L, new JsonObject(get(publisher()).body()).getLong("version"));
+    assertEquals(100L, routes.version(), "nothing checked is served");
+  }
+
+  @Test
+  void onlyThePublishersOwnBearerMayCheck() throws Exception {
+    for (String refused :
+        new String[] {
+          null, StubGateways.platformBearer(), StubGateways.serviceBearer("dev-qits-ci"),
+        }) {
+      HttpResponse<String> check = check(table(100).encode(), refused);
+      assertEquals(403, check.statusCode(), refused + ": " + check.body());
+    }
+  }
+
+  @Test
   void thePublicEdgeNeverFetches() {
     assertFalse(fetch.fetching());
   }
@@ -230,6 +267,19 @@ class RouteTableRouteTest {
         request()
             .header("Content-Type", "application/json")
             .PUT(HttpRequest.BodyPublishers.ofString(body));
+    if (authorization != null) {
+      request.header("Authorization", authorization);
+    }
+    return send(request);
+  }
+
+  private HttpResponse<String> check(String body, String authorization) throws Exception {
+    HttpRequest.Builder request =
+        HttpRequest.newBuilder(URI.create(base.toString()).resolve(RouteTableRoute.CHECK_PATH))
+            .header("Host", "qits.example.com")
+            .header("X-Forwarded-Proto", "https")
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(body));
     if (authorization != null) {
       request.header("Authorization", authorization);
     }
