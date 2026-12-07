@@ -1127,6 +1127,65 @@ class TunnelDnsTest {
   }
 
   @Test
+  void withoutATunnelTheTunnelViewStillForwardsNamesOutsideTheZone() throws Exception {
+    // qits-3259 T4.2: the private edge behind qits-gateway has no wg0, but the gateway still sends
+    // a peer's DNS to its tunnel view while <env>-qits-dns does not resolve. A phone has no other
+    // resolver, so a name outside the zone is forwarded there; the overlay sockets still refuse it.
+    int port = freePort();
+    TunnelDns dns = new TunnelDns();
+    try (FakeUpstream upstream = new FakeUpstream(true)) {
+      dns.config =
+          withUpstream(
+              overlayConfig("127.0.0.2/32", null, null, port),
+              upstream.udpAddress().getAddress().getHostAddress()
+                  + ":"
+                  + upstream.udpAddress().getPort());
+      dns.wireguard = wireguard("100.96.0.1/24");
+      dns.interfaces = () -> List.of(OVERLAY);
+      dns.resolver = name -> name.equals("wohlben.eu") ? PUBLIC : null;
+      EventLoopGroup client = new NioEventLoopGroup(1);
+      try {
+        dns.start(
+            "wohlben.eu",
+            false,
+            () -> true,
+            name ->
+                name.equals("ci.dev.acme.wohlben.eu")
+                    ? TunnelDns.Reach.HERE
+                    : TunnelDns.Reach.ELSEWHERE);
+        assertFalse(dns.tunnelBound(), "no tunnel socket");
+        assertArrayEquals(FORWARDED, wireAddress(udp(client, TUNNEL, port, "example.com")));
+        assertArrayEquals(FORWARDED, wireAddress(tcp(client, TUNNEL, port, "example.com")));
+        assertArrayEquals(
+            LOCAL.getAddress(),
+            wireAddress(udp(client, TUNNEL, port, "ci.dev.acme.wohlben.eu")),
+            "a routed name is still the configured tunnel address, never forwarded");
+        TunnelDns.Server overlay = dns.overlayServers().get(0);
+        assertEquals(
+            DnsResponseCode.REFUSED,
+            udp(client, OVERLAY, overlay.udpPort(), "example.com").code(),
+            "the overlay sockets still refuse, so docker asks the next --dns");
+        assertEquals(2, upstream.asked.size());
+      } finally {
+        dns.stop(null);
+        client.shutdownGracefully(0, 1, TimeUnit.SECONDS).sync();
+      }
+    }
+  }
+
+  /** {@code base}, with {@code qits.edge.dns.upstream} stated. */
+  private static TunnelDnsConfig withUpstream(TunnelDnsConfig base, String upstream) {
+    return (TunnelDnsConfig)
+        java.lang.reflect.Proxy.newProxyInstance(
+            TunnelDnsConfig.class.getClassLoader(),
+            new Class<?>[] {TunnelDnsConfig.class},
+            (proxy, method, args) ->
+                method.getName().equals("upstream")
+                    ? Optional.of(upstream)
+                    : method.invoke(base, args));
+  }
+
+  @Test
   void theTunnelAddressIsTheWireguardAddressWithoutItsPrefix() {
     assertEquals(LOCAL, TunnelDns.tunnelAddress("100.96.0.1/24"));
     assertEquals(LOCAL, TunnelDns.tunnelAddress("100.96.0.1"));

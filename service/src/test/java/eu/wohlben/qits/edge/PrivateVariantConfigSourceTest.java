@@ -20,13 +20,22 @@ class PrivateVariantConfigSourceTest {
     PrivateVariantConfigSource source = new PrivateVariantConfigSource(() -> "private");
 
     assertEquals("private", source.getValue("qits.edge.exposure"));
-    assertEquals("true", source.getValue("qits.edge.wireguard.enabled"));
-    assertEquals("47812", source.getValue("qits.edge.wireguard.listen-port"));
+    assertEquals(
+        "false",
+        source.getValue("qits.edge.wireguard.enabled"),
+        "qits-gateway holds the tunnel (qits-3259 T4.2)");
+    assertNull(source.getValue("qits.edge.wireguard.listen-port"), "nothing listens");
     assertEquals("true", source.getValue("qits.edge.dns.enabled"));
     assertEquals("10.231.0.0/20", source.getValue("qits.edge.dns.overlay-cidr"));
     assertEquals("5300", source.getValue("qits.edge.dns.tunnel-view-port"), "qits-3259");
     assertEquals(
-        "100.96.0.0/24,10.231.0.0/20", source.getValue("qits.edge.listen.allowed-local-cidrs"));
+        "10.231.0.0/20",
+        source.getValue("qits.edge.listen.allowed-local-cidrs"),
+        "no wg0, so no 100.96.0.0/24 (qits-3259 T4.2)");
+    assertEquals(
+        "${QITS_ENVIRONMENT:dev}-${QITS_APPLICATION:qits-edge-private}",
+        source.getValue("qits.edge.dns.service-alias"),
+        "start-first: a routed name on the overlay answers the VIP");
     assertNull(
         source.getValue("qits.edge.acme.enabled"),
         "the private edge may order (qits-2784): application.properties' %prod true stands");
@@ -41,17 +50,22 @@ class PrivateVariantConfigSourceTest {
         source.getValue("qits.events.url"),
         "qits-events by its wire alias on qits-private (qits-2739)");
     assertEquals(
-        "https://observability.qits.${QITS_DOMAIN}", source.getValue("qits.observability.url"));
+        "http://${QITS_ENVIRONMENT:dev}-qits-observability:8080",
+        source.getValue("qits.observability.url"),
+        "by wire alias: 100.96.0.1 is no longer this edge's own wg0 (qits-3259 T4.2)");
     assertEquals(
         "http://${QITS_ENVIRONMENT:dev}-qits-deployments:8080",
         source.getValue("qits.edge.routes.url"),
         "the private edge fetches its route table from the deployer at start (qits-2174)");
     assertEquals("true", source.getValue("qits.trust.enabled"), "the writer polls the anchors");
     assertEquals("true", source.getValue("qits.workload-certificate.enabled"));
-    assertNull(
+    assertEquals(
+        "http://${QITS_ENVIRONMENT:dev}-qits-certificates:8080/certificates/api/anchors",
         source.getValue("qits.trust.anchors-url"),
-        "qits-trust-core's public name: 100.96.0.1 is this edge's own wg0 (qits-2816)");
-    assertNull(source.getValue("qits.workload-certificate.url"));
+        "by wire alias, as on the overlay edge (qits-3259 T4.2)");
+    assertEquals(
+        "http://${QITS_ENVIRONMENT:dev}-qits-certificates:8080/certificates/api/workload-certificates",
+        source.getValue("qits.workload-certificate.url"));
     assertEquals("80", source.getValue("quarkus.http.port"));
     assertEquals("443", source.getValue("quarkus.http.ssl-port"));
     assertEquals(
@@ -61,13 +75,12 @@ class PrivateVariantConfigSourceTest {
         "/work/.letsencrypt/current/lets-encrypt.key",
         source.getValue("quarkus.tls.key-store.pem.acme.key"));
     assertEquals("1m", source.getValue("quarkus.tls.reload-period"));
-    assertEquals(
-        "30s",
+    assertNull(
         source.getValue("quarkus.shutdown.timeout"),
-        "stop-first: the drain is downtime, so it is bounded short (qits-2223)");
+        "start-first since qits-3259 T4.2: application.properties' 9m30s drain stands");
     assertNull(
         source.getValue("qits.edge.shutdown.linger"), "the linger keeps application.properties'");
-    assertEquals(23, source.getPropertyNames().size());
+    assertEquals(24, source.getPropertyNames().size());
     assertEquals(source.getPropertyNames(), source.getProperties().keySet());
     assertNull(source.getValue("qits.edge.domain"), "anything else keeps its default");
     assertNull(
@@ -125,9 +138,10 @@ class PrivateVariantConfigSourceTest {
   }
 
   @Test
-  void onlyThePrivateVariantShortensTheDrain() {
-    // qits-2223: the public edge's 9m30s stands without the variant; the private one answers 30s.
-    for (String variant : new String[] {null, "private"}) {
+  void noVariantShortensTheDrain() {
+    // qits-2223 bounded the private edge's drain at 30s while it updated stop-first. Since
+    // qits-3259 T4.2 it updates start-first, and application.properties' 9m30s stands for all.
+    for (String variant : new String[] {null, "private", "overlay"}) {
       SmallRyeConfig config =
           new SmallRyeConfigBuilder()
               .withProfile("prod")
@@ -141,15 +155,13 @@ class PrivateVariantConfigSourceTest {
               .build();
 
       assertEquals(
-          variant == null ? "9m30s" : "30s",
-          config.getRawValue("quarkus.shutdown.timeout"),
-          String.valueOf(variant));
+          "9m30s", config.getRawValue("quarkus.shutdown.timeout"), String.valueOf(variant));
       assertEquals("10s", config.getRawValue("qits.edge.shutdown.linger"), String.valueOf(variant));
     }
   }
 
   @Test
-  void thePublicNamesExpandQitsDomainOnlyForThePrivateVariant() {
+  void thePrivateVariantDialsEveryPrivateServiceByWireAlias() {
     SmallRyeConfig privateConfig =
         new SmallRyeConfigBuilder()
             .addDefaultInterceptors()
@@ -175,14 +187,13 @@ class PrivateVariantConfigSourceTest {
         "http://dev-qits-events:8080",
         privateConfig.getValue("qits.events.url", String.class),
         "qits-events by its wire alias, not its public name (qits-2739)");
+    // qits-3259 T4.2: the public name resolves to 100.96.0.1, which is no longer this edge's own
+    // wg0. The OTLP exporter's key (qits.telemetry.endpoint) follows qits.observability.url.
     assertEquals(
-        "https://observability.qits.example.test",
+        "http://dev-qits-observability:8080",
         privateConfig.getValue("qits.observability.url", String.class));
-    // qits-2188: the private edge left qits-net, so its OTLP exporter must resolve the SAME key
-    // (qits.telemetry.endpoint, read by qits-telemetry-core) to the public name too — it is
-    // qits.observability.url moving underneath it that does this, not a second override.
     assertEquals(
-        "https://observability.qits.example.test/observability/api/otel",
+        "http://dev-qits-observability:8080/observability/api/otel",
         privateConfig.getValue("qits.telemetry.endpoint", String.class));
 
     SmallRyeConfig publicConfig =
@@ -275,9 +286,10 @@ class PrivateVariantConfigSourceTest {
         source.getValue("qits.edge.dns.service-alias"));
     assertEquals(25, source.getPropertyNames().size());
     assertEquals(source.getPropertyNames(), source.getProperties().keySet());
-    assertNull(
+    assertEquals(
+        "${QITS_ENVIRONMENT:dev}-${QITS_APPLICATION:qits-edge-private}",
         new PrivateVariantConfigSource(() -> "private").getValue("qits.edge.dns.service-alias"),
-        "the private edge answers its task address and states no alias");
+        "the private edge states its own alias since it updates start-first (qits-3259 T4.2)");
   }
 
   @Test
@@ -325,7 +337,7 @@ class PrivateVariantConfigSourceTest {
       assertEquals(on, config.getValue("qits.trust.enabled", Boolean.class), variant);
       assertEquals(
           on, config.getValue("qits.workload-certificate.enabled", Boolean.class), variant);
-      if ("overlay".equals(variant)) {
+      if (variant != null) {
         assertEquals(
             "http://prod-qits-certificates:8080/certificates/api/anchors",
             config.getValue("qits.trust.anchors-url", String.class));
@@ -497,9 +509,10 @@ class PrivateVariantConfigSourceTest {
       assertEquals(
           loopback
               ? "http://127.0.0.1:8080/edge-telemetry"
-              : name.equals("seed")
-                  ? "http://dev-qits-observability:8080/observability/api/otel"
-                  : "https://observability.qits.example.test/observability/api/otel",
+              : name.equals("overlay")
+                  ? "https://observability.qits.example.test/observability/api/otel"
+                  // the seed edge keeps the alias; the private edge dials it since qits-3259 T4.2
+                  : "http://dev-qits-observability:8080/observability/api/otel",
           config.getValue("qits.telemetry.endpoint", String.class),
           name);
       assertEquals(

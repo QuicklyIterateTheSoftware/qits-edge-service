@@ -110,10 +110,10 @@ volumes: private:letsencrypt:/work/.letsencrypt
 # MORE APPLICATIONS FROM THIS SAME IMAGE AND RELEASE (epic qits-1976), a comma list: for each name
 # the deployer reads `deployments.<name>.yml` at the same sha, deploys it beside this one, and tells
 # its container QITS_VARIANT=<name> — the one fact the image derives that whole edge from
-# (PrivateVariantConfigSource). `private` is qits-edge-private, the edge behind the WireGuard tunnel.
-# `overlay` is qits-edge-overlay (qits-2304): DNS and HTTP for the containers on qits-private alone,
-# with no tunnel, so it can update start-first where qits-edge-private must stop first. This
-# application gets no QITS_VARIANT and is unchanged.
+# (PrivateVariantConfigSource). `private` is qits-edge-private, the edge behind qits-gateway, which
+# holds the WireGuard tunnel since qits-3259. `overlay` is qits-edge-overlay (qits-2304): DNS and HTTP
+# for the containers on qits-private alone. Both update start-first. This application gets no
+# QITS_VARIANT and is unchanged.
 variants: private, overlay
 
 # THE SETTINGS THIS IMAGE NOW SHIPS AS ITS OWN DEFAULTS (qits-2009). Each pair is a %prod default in

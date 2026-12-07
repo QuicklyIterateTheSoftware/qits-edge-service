@@ -476,12 +476,41 @@ takes the public 443 too, with PROXY v2 to start-first edges. It is revisited wh
 
 `qits-edge-private` is a second application from this same image and release:
 `.config/qits/deployments.yml` says `variants: private`, and `.config/qits/deployments.private.yml`
-declares it — `exposure: private`, its own databases, `cap_add: NET_ADMIN`, `publish_mode: host`
-(`update_order: stop-first`, because a host-mode port has one binder), `47812:47812/udp` published
-and nothing else, its own `private:wireguard` volume and the public edge's
-`qits-edge-letsencrypt` **read-write** (qits-2784: it renews onto it once it is the writer, see
-[Two writers](#two-writers-qits-2784)), and `inherit_settings: QITS_EDGE_DNS_NODE_ADDRESS,
-QITS_EDGE_ACME_EMAIL, QITS_EDGE_PRIVATE_DNS_FORWARD_TO`, read from qits-edge's own settings.
+declares it — `exposure: private`, its own databases, its own `private:wireguard` volume, the public
+edge's `qits-edge-letsencrypt` **read-write** (qits-2784: it renews onto it once it is the writer, see
+[Two writers](#two-writers-qits-2784)), and `inherit_settings:` read from qits-edge's own settings.
+
+### The private edge behind the gateway (qits-3259 T4.2)
+
+Since edge release 2, **qits-gateway holds UDP 47812 and terminates WireGuard**. It forwards a peer's
+`100.96.0.1:80/443` to this edge's VIP, and a peer's DNS to `<env>-qits-dns:5300`, or to this edge's
+tunnel view on 5300 while that alias does not resolve. So the private edge:
+
+- brings up no `wg0`: `qits.edge.wireguard.enabled=false`, and `docker/entrypoint.sh` never passes
+  `--wireguard` to `qits-edge-init`. No device, no UAPI, no peers, no endpoint export;
+- declares no `publishes`, `publish_mode`, `cap_add` or `sysctls`, and updates **start-first** with
+  the 9m30s drain and a 10m `stop_grace_period`, as the overlay edge does;
+- admits connections on `10.231.0.0/20` alone;
+- answers a routed name on the tunnel view with the configured `qits.edge.wireguard.address`
+  (`100.96.0.1`), never a local address, and still forwards names outside the zone there;
+- no longer publishes `PrivateEdgeAnnounced` (the announcer is gated on the tunnel switch);
+  qits-network-access prefers the gateway's row anyway;
+- dials qits-certificates and qits-observability by wire alias: their public names resolve to
+  `100.96.0.1`, which is the gateway now, not this edge.
+
+The deployer never drops a capability or sysctl a live service holds, so the first deploy of this
+release leaves `NET_ADMIN` and the three forwarding=0 pairs on the service, with a WARN. They do
+nothing: the edge runs as uid 1001 with no capability.
+
+**The way back**, should the gateway fail. The key stays on `qits-edge-private-wireguard`, and the
+image still ships `wireguard-go` and `qits-edge-init --wireguard` (they leave in qits-3261).
+
+1. Deploy the qits-edge release before edge release 2 (`POST
+   /deployments/api/events/software-released`, `qits:system`). It declares the publish, `NET_ADMIN`
+   and stop-first again and brings `wg0` up with the same key. The deployer leaves the port out
+   while qits-gateway holds it.
+2. Deploy qits-gateway at its standby release (no publish, no `takes_over_publishes_from`). The
+   deployer gives 47812/udp back to qits-edge-private and adds it on the update it queues at once.
 
 **`qits-private` alone, not `qits-net` too** (owner ruling, epic qits-2174): nothing private and
 nothing a private service uses sits on `qits-net`. `qits-private` is an attachable overlay without
@@ -503,26 +532,29 @@ Without the variable it is empty and the edge is the public one, unchanged.
 | --- | --- |
 | `qits.edge.exposure` | `private` |
 | `qits.eventstream.enabled` / `qits.edge.catchup.required` | `true` / `true` — it reads qits-events, which `application.properties` turns off for the public edge (qits-2773) |
-| `qits.edge.wireguard.enabled` | `true` |
-| `qits.edge.wireguard.listen-port` | `47812` |
+| `qits.edge.wireguard.enabled` | `false` — qits-gateway holds the tunnel (qits-3259 T4.2) |
 | `qits.edge.dns.enabled` | `true` |
 | `qits.edge.dns.overlay-cidr` | `10.231.0.0/20` — the tunnel DNS responder answers on `qits-private` too |
 | `qits.edge.dns.tunnel-view-port` | `5300` — the tunnel-view socket on `0.0.0.0` (qits-3259), see below |
-| `qits.edge.listen.allowed-local-cidrs` | `100.96.0.0/24,10.231.0.0/20` |
-| `qits.edge.acme.enabled` | `false` — it orders nothing, it serves the public edge's certificate |
+| `qits.edge.listen.allowed-local-cidrs` | `10.231.0.0/20` |
+| `qits.edge.dns.service-alias` | `<env>-qits-edge-private` — a routed name on the overlay answers the VIP, since the edge updates start-first |
+| `qits.edge.acme.enabled` | not set: `application.properties`' `%prod` true stands, and it orders while it is the writer (qits-2784) |
 | `qits.edge.idp.dial-url` | `http://<env>-qits-idp:8080/idp` — idp by its wire alias on `qits-private` (qits-2829), which resolves while idp is `both` or private. Its public name would be the private edge itself once idp is private, and the private edge serves idp only with a route table, whose fetch needs an idp token: a cold start of both private edges would wait for itself |
 | `qits.events.url` | `http://<env>-qits-events:8080` — qits-events by its wire alias on `qits-private` (qits-2739), which resolves while qits-events is `both` or private. Its public name would be the private edge itself once qits-events is private |
-| `qits.observability.url` | `https://observability.qits.<domain>` — qits-observability's public name, same reason; `qits.telemetry.endpoint` derives from this key, so the exporter follows it there too, now carrying the `qits` oidc client's bearer (qits-2188) |
+| `qits.observability.url` | `http://<env>-qits-observability:8080` — by wire alias since qits-3259 T4.2: the public name resolves to `100.96.0.1`, the gateway. `qits.telemetry.endpoint` derives from this key and carries the `qits` oidc client's bearer (qits-2188) |
 | `qits.edge.routes.url` | `http://<env>-qits-deployments:8080` — where it fetches its route table at start; both are on `qits-private` (qits-2174, see *The pushed route table*) |
 | `qits.trust.enabled` / `qits.workload-certificate.enabled` | `true` / `true` — qits-trust-core's anchors poller and workload certificate, which `application.properties` turns off for the public edge: it sits on `qits-net`, where the private qits-certificates is out of reach (qits-2816) |
 | `quarkus.http.port` / `quarkus.http.ssl-port` | `80` / `443` — a peer dials `https://<app>.qits.<domain>` with no port |
 | `quarkus.tls.key-store.pem.acme.cert` / `.key` | `/work/.letsencrypt/current/lets-encrypt.crt` / `.key` |
 | `quarkus.tls.reload-period` | `1m` — follows the public edge's renewals |
-| `quarkus.shutdown.timeout` | `30s` — stop-first, so the drain is downtime for every private name; the public edge's 9m30s is for a start-first update (qits-2223) |
+| `qits.trust.anchors-url` / `qits.workload-certificate.url` | `http://<env>-qits-certificates:8080/certificates/api/…` — by wire alias, as on the overlay edge (qits-3259 T4.2) |
 
 The TLS keys are the public edge's own deployment settings (`QUARKUS_TLS_KEY_STORE_PEM_ACME_CERT`,
 `…_KEY`, `QUARKUS_TLS_RELOAD_PERIOD`) in dotted form: the default TLS configuration's PEM pair named
 `acme`, which the HTTP server uses because it names no `quarkus.http.tls-configuration-name`.
+
+*The rest of this section describes the tunnel as this edge held it until edge release 2. The code
+stays until qits-3261 and is the way back; qits-gateway holds the tunnel now (see above).*
 
 **Addresses.** The tunnel is `100.96.0.0/24`; the edge is `100.96.0.1/24` on `wg0`, MTU 1380; the
 proof peer is `100.96.0.2`. WireGuard listens on UDP **47812**, host mode on `0.0.0.0`. The tunnel

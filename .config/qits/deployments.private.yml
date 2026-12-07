@@ -1,8 +1,8 @@
 # The PRIVATE EDGE, qits-edge-private: the variant `deployments.yml` names with `variants: private`
 # (epic qits-1976). The deployer reads this file at the same sha as the main one and deploys it as an
 # application of its own, from the same release, with QITS_VARIANT=private in its container. That
-# variable is everything the edge needs to know: its exposure class, the tunnel, the DNS responder,
-# the listener allow-list, ports 80/443 and the certificate paths are derived from it in code
+# variable is everything the edge needs to know: its exposure class, the DNS responder and its tunnel
+# view, the listener allow-list, ports 80/443 and the certificate paths are derived from it in code
 # (PrivateVariantConfigSource). A variant has no settings of its own (owner ruling): the two values
 # only the install knows are READ from qits-edge's settings, by `inherit_settings:` below (qits-2784).
 #
@@ -11,9 +11,8 @@
 # edge's.
 application: qits-edge-private
 
-# THE SAME IMAGE as the public edge, qits/qits-edge:<version>. The entrypoint is what tells the two
-# apart: with QITS_VARIANT=private it brings up wg0 as root first, and either way runs the edge as
-# uid 1001.
+# THE SAME IMAGE as the public edge, qits/qits-edge:<version>. Every edge runs as uid 1001; since
+# edge release 2 (qits-3259 T4.2) no edge brings up wg0.
 image: qits-edge
 
 # QITS-PRIVATE ALONE (owner rule, epic qits-2174): nothing private and nothing a private service
@@ -22,9 +21,9 @@ image: qits-edge
 # qits-private (qits-2829, qits-2739) and observability by its public name (see
 # PrivateVariantConfigSource). Its databases live on the
 # private Postgres, qits-oci-postgresql-private, moved there by qits-deployments when the exposure
-# changed (qits-2175). The listener still closes every connection whose local address is outside
-# 100.96.0.0/24 (wg0) and 10.231.0.0/20 (qits-private), loopback aside. No `host:` and no routes, so
-# neither edge serves a vhost for this application itself.
+# changed (qits-2175). The listener closes every connection whose local address is outside
+# 10.231.0.0/20 (qits-private), loopback aside; 100.96.0.0/24 left with wg0 (qits-3259 T4.2). No
+# `host:` and no routes, so neither edge serves a vhost for this application itself.
 exposure: private
 
 # Its own databases, never the public edge's: `edge` holds the private route table it fetches and is
@@ -50,40 +49,41 @@ health_cmd: curl -fsS http://localhost:80/q/health/ready || exit 1
 # refused) while the container held only 385 of 640 MiB, so the heap and this ceiling grew.
 memory: 1024m
 
-# HOST MODE, unlike the public edge's ingress: the routing mesh would SNAT the peer's UDP, so
-# WireGuard would learn the mesh as every peer's endpoint and answer it rather than the peer.
-publish_mode: host
+# NO TUNNEL since edge release 2 (qits-3259 T4.2). qits-gateway holds UDP 47812 and terminates
+# WireGuard; it forwards a peer's 100.96.0.1:80/443 to this edge's VIP and its DNS to the tunnel view
+# on 5300 while <env>-qits-dns does not resolve. So:
+#
+# NO publish_mode, NO publishes: nothing is published on the node. The deployer has logged
+# `qits-edge-private declares the publish 47812:47812/udp, but qits-gateway took that port` at every
+# edge deploy since the gateway cutover; this file no longer declares it.
+#
+# NO update_order: the default, start-first. Without a host port there is no single binder, so the
+# successor serves before the predecessor stops, as on the overlay edge.
+#
+# NO cap_add and NO sysctls: the entrypoint brings up no wg0 (docker/entrypoint.sh), so no TUN device
+# and no forwarding to guard. The deployer never drops a capability or a sysctl a service already
+# holds (it logs a WARN); the live service keeps NET_ADMIN and the three forwarding=0 pairs until a
+# recreate or a hand `--cap-drop`. Neither matters: the edge runs as uid 1001 with no capability.
+#
+# THE WAY BACK, should the gateway fail: the release before this one declares all of the above.
+# Deploy that qits-edge release first (its wg0 comes up with the same key, from the volume below),
+# then qits-gateway at its standby release (no publish, no takes_over_publishes_from). The deployer
+# then gives 47812/udp back to qits-edge-private and adds it on the queued update (PublishOwners in
+# qits-deployments-service). README, "The private edge behind the gateway".
 
-# STOP-FIRST, because a host-mode port has one binder: under the default start-first the successor
-# task sits Pending while the predecessor holds 47812/udp, and a one-node swarm deadlocks — measured
-# on qits-platform-mirror's 2026.813.163303 deploy (see deployments.yml). A tunnel restart is seconds
-# of peers retransmitting their handshake.
-update_order: stop-first
-
-# wireguard-go needs NET_ADMIN to create the TUN and configure wg0. Only the root init helper and
-# wireguard-go hold it: the edge drops to uid 1001 and so to no capabilities at all.
-cap_add: NET_ADMIN
-
-# FORWARDING OFF, because a container's net.ipv4.ip_forward is copied from the host (1 on a docker
-# host) and /proc/sys is read-only inside it. Left on, the kernel would route a peer's packets from
-# wg0 out to qits-net and qits-private, around the edge. qits-edge-init and the readiness check both
-# refuse ip_forward=1, so a service created without these does not start.
-sysctls: net.ipv4.ip_forward=0, net.ipv4.conf.all.forwarding=0, net.ipv6.conf.all.forwarding=0
-
-# The WireGuard UDP port and nothing else. HTTP and HTTPS are NOT published: they are served on wg0
-# and qits-private only, and DNS on 100.96.0.1:53 inside the tunnel.
-publishes: 47812:47812/udp
-
-# `private:wireguard` is this application's own volume, qits-edge-private-wireguard: the edge's
-# WireGuard private key, generated on first start. Losing it changes the public key every peer has
-# configured. `shared:qits-edge-letsencrypt` is the PUBLIC edge's certificate volume — the ACME account,
-# every generation and the `current` link — mounted READ-WRITE here (qits-2784): once qits-egress is
-# private (qits-2745) only this edge reaches the Hetzner route, so it renews onto the volume every edge
-# serves from, and Quarkus' TLS registry on each picks the renewal up within a minute. Two writers on
-# one account directory are safe for two reasons: each edge orders only while qits-egress' alias
-# resolves on its own network (HetznerAccess.writer), and an order is held under a lease file on the
-# volume itself, acme/lease (AcmeLease), with the renewal decision read again under it. The deployer
-# allows the read-write mount to a variant of the volume's owner, qits-edge, and to nothing else.
+# `private:wireguard` is this application's own volume, qits-edge-private-wireguard: the WireGuard
+# private key this edge generated while it held the tunnel. qits-gateway imported it read-only and
+# serves the same public key, so every peer config stays valid. The edge no longer reads it; the mount
+# stays so the way back above finds the same key. `shared:qits-edge-letsencrypt` is the PUBLIC
+# edge's certificate volume — the ACME account, every generation and the `current` link — mounted
+# READ-WRITE here (qits-2784): once qits-egress is private (qits-2745) only this edge reaches the
+# Hetzner route, so it renews onto the volume every edge serves from, and Quarkus' TLS registry on
+# each picks the renewal up within a minute. Two writers on one account directory are safe for two
+# reasons: each edge orders only while qits-egress' alias resolves on its own network
+# (HetznerAccess.writer), and an order is held under a lease file on the volume itself, acme/lease
+# (AcmeLease), with the renewal decision read again under it. The same two guards hold the two tasks
+# of a start-first update apart. The deployer allows the read-write mount to a variant of the
+# volume's owner, qits-edge, and to nothing else.
 volumes: private:wireguard:/work/.wireguard, shared:qits-edge-letsencrypt:/work/.letsencrypt
 
 # THE TWO SETTINGS this edge needs to write the zone and order the certificate, read from qits-edge's
@@ -101,9 +101,9 @@ volumes: private:wireguard:/work/.wireguard, shared:qits-edge-letsencrypt:/work/
 # then and for a rollback. The writer's code goes with qits-3257.
 inherit_settings: QITS_EDGE_DNS_NODE_ADDRESS, QITS_EDGE_ACME_EMAIL, QITS_EDGE_PRIVATE_DNS_FORWARD_TO, QITS_EDGE_DNS_RECORDS_ENABLED
 
-# NOT the public edge's ten minutes (qits-2223). Stop-first means no successor while this task drains,
-# so the drain is downtime for every private name and the tunnel: a stuck drain under the inherited
-# 9m30s bound once made a redeploy 9m51s of it. PrivateVariantConfigSource bounds the drain at 30s
-# (quarkus.shutdown.timeout); the 10s linger follows, so 40s < 1m and the process always exits on its
-# own. A long transfer through the private edge is cut by a redeploy — accepted.
-stop_grace_period: 1m
+# THE PUBLIC EDGE'S TEN MINUTES since edge release 2 (qits-3259 T4.2), as on the overlay edge.
+# Start-first means the successor already serves and the VIP balances onto it while this task drains,
+# so a long drain costs nothing and lets a transfer in flight finish. The drain bound is
+# application.properties' 9m30s, which PrivateVariantConfigSource no longer shortens, and the 10s
+# linger follows: 9m40s < 10m, so the process always exits on its own.
+stop_grace_period: 10m

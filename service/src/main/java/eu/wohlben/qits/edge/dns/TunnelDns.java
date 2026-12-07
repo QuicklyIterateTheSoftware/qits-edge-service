@@ -140,9 +140,10 @@ import org.jboss.logging.Logger;
  * so no tunnel address to bind. With {@code qits.edge.dns.overlay-cidr} set it binds the overlay
  * addresses alone, and they alone decide — none bound, nothing runs, said at ERROR. Everything they
  * answer is the overlay sockets' answer above: out-of-zone REFUSED, an unrouted in-zone name the
- * public address, SERVFAIL until the routes view is ready. It forwards nothing, and it never tells
- * the {@link PrivateEdgeAnnouncer} anything — this edge has nothing to announce. The private edge,
- * whose tunnel is on, starts exactly as described above.
+ * public address, SERVFAIL until the routes view is ready. Its overlay sockets forward nothing, and
+ * it never tells the {@link PrivateEdgeAnnouncer} anything — this edge has nothing to announce.
+ * Since qits-3259 T4.2 the private edge starts this way too: qits-gateway holds the tunnel, and the
+ * private edge keeps only the tunnel view below, which still forwards names outside the zone.
  *
  * <p><b>A routed name is the service VIP there, not the task</b>. qits-edge-overlay updates
  * start-first, so the task that answered a caller is replaced while the caller still holds the
@@ -481,7 +482,18 @@ public class TunnelDns {
     }
     overlay = overlaid;
     serviceAddress = vip;
-    tunnelView = listenTunnelView(zone, publicAddress, ready, reach, relayForwarder);
+    // The tunnel view forwards names outside the zone even without a tunnel (qits-3259 T4.2): the
+    // private edge behind qits-gateway answers a peer's DNS there while <env>-qits-dns does not
+    // resolve, and a phone has no other resolver. The overlay sockets above still refuse them.
+    tunnelView =
+        listenTunnelView(
+            zone,
+            publicAddress,
+            ready,
+            reach,
+            relayForwarder != null || config.tunnelViewPort().orElse(0) <= 0
+                ? relayForwarder
+                : forwarder(zone, null));
     startRelay(relayed);
     if (override == null || vip != null) {
       // At once, then every REFRESH, off the event loop: the JDK lookup blocks.
@@ -550,10 +562,14 @@ public class TunnelDns {
    * The tunnel's forwarder, or null — names outside the zone then REFUSED — when no upstream is
    * usable. Its loop guard is every address of this container on the responder's port: the tunnel
    * and the overlay sockets are among them, and nothing else in this container answers DNS there.
+   *
+   * @param bind the tunnel socket's address, or null on an edge without a tunnel (qits-3259 T4.2)
    */
   Forwarder forwarder(String zone, Inet4Address bind) {
     List<InetSocketAddress> own = new ArrayList<>();
-    own.add(new InetSocketAddress(bind, config.port()));
+    if (bind != null) {
+      own.add(new InetSocketAddress(bind, config.port()));
+    }
     try {
       interfaces.get().forEach(address -> own.add(new InetSocketAddress(address, config.port())));
     } catch (RuntimeException unreadable) {

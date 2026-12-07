@@ -39,26 +39,23 @@ import org.eclipse.microprofile.config.spi.ConfigSource;
  * cached, so whatever the image build saw (no {@code QITS_VARIANT}) cannot leak into the running
  * process. It is deliberately not {@code @StaticInitSafe}.
  *
- * <p><b>A drain of 30s, not the public edge's 9m30s</b> (qits-2223). {@code
- * quarkus.shutdown.timeout} in {@code application.properties} is the public edge's budget: it
- * updates start-first behind the ingress, so its successor is already serving while it drains and a
- * long drain costs nothing. The private edge updates stop-first (host-mode ports have one binder),
- * so there is no successor while it drains, and every second of the drain is downtime for every
- * private name and the tunnel itself — a stuck drain made one redeploy 9m51s of it. The bound is a
- * runtime key, so this source overrides it. A long transfer through the private edge is cut at 30s
- * by a redeploy; that is accepted. The linger, {@code qits.edge.shutdown.linger=10s}, is kept, and
- * {@code stop_grace_period: 1m} in {@code .config/qits/deployments.private.yml} covers both.
+ * <p><b>The drain is application.properties' 9m30s on both variants</b> since edge release 2
+ * (qits-3259 T4.2). The private edge used to update stop-first, because of its host-mode WireGuard
+ * port, and so bounded its drain at 30s. qits-gateway holds that port now, so the private edge
+ * updates start-first like the overlay edge, and its successor serves while it drains.
+ *
+ * <p><b>No tunnel on either variant</b> (qits-3259 T4.2). {@code qits.edge.wireguard.enabled} is
+ * false for both: qits-gateway terminates WireGuard. The private edge keeps the tunnel VIEW on
+ * 5300, which answers a routed name with the configured {@code qits.edge.wireguard.address}
+ * (100.96.0.1), because the gateway forwards a peer's DNS there while {@code <env>-qits-dns} does
+ * not resolve.
  *
  * <p><b>The overlay variant, {@code QITS_VARIANT=overlay}</b> (qits-2304): qits-edge-overlay, the
- * edge that serves {@code qits-private} alone — DNS and HTTP for the containers on that overlay —
- * and so can update START-first, which the private edge cannot ({@code
- * .config/qits/deployments.overlay.yml}). Its values are the private ones ({@link #OVERLAY}) but
- * three: no tunnel ({@code qits.edge.wireguard.enabled=false}, and no listen port to state), a
- * listener that admits the overlay alone ({@code 10.231.0.0/20}), and NO {@code
- * quarkus.shutdown.timeout}: start-first means the successor already serves while this task drains,
- * so the public edge's 9m30s from {@code application.properties} costs nothing and is kept. It adds
- * {@code qits.edge.acme.enabled=false} and {@code qits.edge.dns.records.enabled=false}, because it
- * is never a writer (qits-2784), and {@code qits.edge.dns.service-alias}, its own wire alias, which
+ * edge that serves {@code qits-private} alone — DNS and HTTP for the containers on that overlay
+ * ({@code .config/qits/deployments.overlay.yml}). Its values are the private ones ({@link
+ * #OVERLAY}) but these: no tunnel view, and qits-observability by its public name. It adds {@code
+ * qits.edge.acme.enabled=false} and {@code qits.edge.dns.records.enabled=false}, because it is
+ * never a writer (qits-2784), and {@code qits.edge.dns.service-alias}, its own wire alias, which
  * {@code TunnelDns} resolves to the swarm VIP it answers routed names with, so a caller survives
  * the task it asked being replaced. Since qits-2816 it also dials qits-certificates' two doors by
  * wire alias, because it is the resolver edge and a private name resolves for it to the tunnel
@@ -138,14 +135,19 @@ public class PrivateVariantConfigSource implements ConfigSource {
     // Reads qits-events, which application.properties turns off for the public edge (qits-2773).
     values.put("qits.eventstream.enabled", "true");
     values.put("qits.edge.catchup.required", "true");
-    values.put("qits.edge.wireguard.enabled", "true");
-    values.put("qits.edge.wireguard.listen-port", "47812");
+    // NO TUNNEL since edge release 2 (qits-3259 T4.2): qits-gateway holds UDP 47812 and the
+    // WireGuard device. No wg0, no UAPI dial, no PrivateEdgeAnnounced (the announcer is gated on
+    // this switch) and no forwarding guard. The key stays on the volume for the gateway to import
+    // and for the way back (README, "The private edge behind the gateway").
+    values.put("qits.edge.wireguard.enabled", "false");
     values.put("qits.edge.dns.enabled", "true");
     values.put("qits.edge.dns.overlay-cidr", "10.231.0.0/20");
     // The tunnel view (qits-3259): what the gateway forwards a peer's 100.96.0.1:53 to while
     // <env>-qits-dns does not resolve. Routed names answer the tunnel address, not the local one.
     values.put("qits.edge.dns.tunnel-view-port", "5300");
-    values.put("qits.edge.listen.allowed-local-cidrs", "100.96.0.0/24,10.231.0.0/20");
+    // The overlay alone: with no wg0 there is no local address in 100.96.0.0/24, and the gateway
+    // dials this edge from its own qits-private address (qits-3259 T4.2).
+    values.put("qits.edge.listen.allowed-local-cidrs", "10.231.0.0/20");
     // A PUBLIC NAME, not the internal wire alias application.properties states for a main
     // deployment: this edge left qits-net (epic qits-2174, qits-2188), so dialling
     // qits-observability by its `<env>-qits-<app>:8080` alias would reach a network it is no
@@ -194,28 +196,37 @@ public class PrivateVariantConfigSource implements ConfigSource {
         "quarkus.tls.key-store.pem.acme.cert", "/work/.letsencrypt/current/lets-encrypt.crt");
     values.put("quarkus.tls.key-store.pem.acme.key", "/work/.letsencrypt/current/lets-encrypt.key");
     values.put("quarkus.tls.reload-period", "1m");
-    // Stop-first: no successor serves while this drains, so the drain is pure downtime (qits-2223).
-    // 30s + the 10s linger stays under deployments.private.yml's 1m stop_grace_period.
-    values.put("quarkus.shutdown.timeout", "30s");
+    // NO quarkus.shutdown.timeout since edge release 2 (qits-3259 T4.2): without the host-mode
+    // port this edge updates START-first, so its successor serves while it drains, and
+    // application.properties' 9m30s stands, as on the overlay edge. deployments.private.yml's 10m
+    // stop_grace_period covers it and the 10s linger.
+    Map<String, String> shared = new LinkedHashMap<>(values);
+
+    // THE PRIVATE EDGE ALONE from here on.
+    // Its own wire alias (qits-3259 T4.2): start-first replaces the task that answered a caller,
+    // so a routed name asked on an overlay socket answers the service VIP, as on the overlay edge.
+    values.put(
+        "qits.edge.dns.service-alias",
+        "${QITS_ENVIRONMENT:dev}-${QITS_APPLICATION:qits-edge-private}");
+    // qits-certificates and qits-observability BY WIRE ALIAS (qits-3259 T4.2). Their public
+    // names resolve to 100.96.0.1, which was this edge's own wg0 and is now the gateway's: dialled
+    // from here, it would leave through the host's tunnel and come back through the gateway to
+    // this very edge.
+    values.put("qits.observability.url", "http://${QITS_ENVIRONMENT:dev}-qits-observability:8080");
+    values.put(
+        "qits.trust.anchors-url",
+        "http://${QITS_ENVIRONMENT:dev}-qits-certificates:8080/certificates/api/anchors");
+    values.put(
+        "qits.workload-certificate.url",
+        "http://${QITS_ENVIRONMENT:dev}-qits-certificates:8080/certificates/api/workload-certificates");
     VALUES = Collections.unmodifiableMap(values);
 
-    Map<String, String> overlay = new LinkedHashMap<>(values);
-    // No tunnel: no wg0 (the entrypoint brings it up for `private` alone), no UAPI dial, no
-    // PrivateEdgeAnnounced — the announcer is gated on this very switch — and no forwarding guard,
-    // which only an edge terminating a tunnel needs. No listen port, because nothing listens.
-    overlay.put("qits.edge.wireguard.enabled", "false");
-    overlay.remove("qits.edge.wireguard.listen-port");
-    // The overlay alone: this task is on qits-private and on nothing else that routes a caller
-    // here.
-    overlay.put("qits.edge.listen.allowed-local-cidrs", "10.231.0.0/20");
+    Map<String, String> overlay = shared;
     // No tunnel view: no peer's query is ever forwarded to this edge (qits-3259).
     overlay.remove("qits.edge.dns.tunnel-view-port");
     // Never a writer (qits-2784): it mounts the letsencrypt volume read-only and holds no grant.
     overlay.put("qits.edge.acme.enabled", "false");
     overlay.put("qits.edge.dns.records.enabled", "false");
-    // Start-first: application.properties' 9m30s drain stands, and deployments.overlay.yml's 10m
-    // stop_grace_period covers it and the 10s linger, as the public edge's does.
-    overlay.remove("quarkus.shutdown.timeout");
     // Its own wire alias on qits-private, `<env>-<application>` as the deployer composes it:
     // resolved
     // through this container's resolver, it is the service's VIP, which outlives every task behind
@@ -230,10 +241,10 @@ public class PrivateVariantConfigSource implements ConfigSource {
     // would dial resolves for it through its container's resolver, i.e. public DNS, to 100.96.0.1:
     // the tunnel address, which exists only in qits-edge-private's netns, and the connect times
     // out. The alias is the hop this edge's own router takes to that upstream for every other
-    // caller, and qits-certificates validates the bearer itself. The private edge keeps the public
-    // names, because 100.96.0.1 is its own wg0. Any other private host this edge ever dials goes
-    // the same way; idp and qits-events go by alias on both variants (qits-2829, qits-2739), and
-    // qits-observability, which is public, stays on its name.
+    // caller, and qits-certificates validates the bearer itself. The private edge dials it by
+    // alias too since its wg0 is gone (qits-3259 T4.2). Any other private host this edge ever dials
+    // goes the same way; idp and qits-events go by alias on both variants (qits-2829, qits-2739),
+    // and qits-observability stays on its public name here.
     overlay.put(
         "qits.trust.anchors-url",
         "http://${QITS_ENVIRONMENT:dev}-qits-certificates:8080/certificates/api/anchors");
