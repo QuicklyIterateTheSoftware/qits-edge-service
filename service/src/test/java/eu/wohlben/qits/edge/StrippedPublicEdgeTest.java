@@ -84,5 +84,9 @@ class StrippedPublicEdgeTest {
     assertInstanceOf(RouteTables.Invalid.class, outcome);
     assertTrue(((RouteTables.Invalid) outcome).reason().contains("qits-3262"));
     assertNull(tables.routes.version());
+
+    RouteTables.Outcome checked = tables.check(table);
+    assertInstanceOf(RouteTables.Invalid.class, checked, "the dry run refuses as the push does");
+    assertTrue(((RouteTables.Invalid) checked).reason().contains("qits-3262"));
   }
 }

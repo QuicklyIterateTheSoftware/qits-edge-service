@@ -156,6 +156,23 @@ class GoldenMasterRecordingTest {
               422,
               List.of(),
               ProviderStates.INVALID_ROUTE_TABLE),
+          // Its dry run (qits-3186), asked before a deployment that would change a table.
+          new Interaction(
+              ProviderStates.A_ROUTE_TABLE_HELD,
+              "checkEdgeRouteTable",
+              "POST",
+              "/edge-route-table/check",
+              200,
+              List.of(),
+              ProviderStates.ROUTE_TABLE),
+          new Interaction(
+              ProviderStates.NO_ROUTE_TABLE_HELD_AND_AN_INVALID_PUSH,
+              "checkEdgeRouteTable",
+              "POST",
+              "/edge-route-table/check",
+              422,
+              List.of(),
+              ProviderStates.INVALID_ROUTE_TABLE),
           new Interaction(
               ProviderStates.A_ROUTE_TABLE_HELD,
               "getEdgeRouteTable",

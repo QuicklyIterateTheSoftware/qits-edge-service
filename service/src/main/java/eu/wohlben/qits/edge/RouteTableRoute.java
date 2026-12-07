@@ -31,19 +31,25 @@ import org.jboss.logging.Logger;
  * {"held":<v>}} when its version is not above the held one, and {@code 422 {"error":"<reason>"}}
  * when it is invalid.
  *
+ * <p>{@code POST /edge-route-table/check} (qits-3186) is the same caller's dry run: the same rules,
+ * nothing stored, {@code 200 {"edge":…,"version":v}} or the same {@code 422}.
+ *
  * <p>A {@code GET} is answered to the same caller or to any {@code qits:system} service: {@code
  * {"edge":"public|private","version":<v>|null,"receivedAt":"…"|null}} — the deployer reads it on
  * each observation pass and pushes again when the edge reports an older version.
  *
  * <p>An idp that cannot vouch for the credential is the same {@code 503} the service gate answers.
  *
- * <p>The stripped public edge (qits-3262, {@link RouteTables#stripped}) answers both methods {@code
- * 410} and stores nothing.
+ * <p>The stripped public edge (qits-3262, {@link RouteTables#stripped}) answers the {@code PUT},
+ * the {@code GET} and the check {@code 410} and stores nothing.
  */
 @ApplicationScoped
 public class RouteTableRoute {
 
   static final String PATH = "/edge-route-table";
+
+  /** The dry run of the {@code PUT} (qits-3186): validated as a push is, never stored. */
+  static final String CHECK_PATH = PATH + "/check";
 
   /** Far above any table the estate can build, and small enough to hold in memory. */
   static final long BODY_LIMIT = 4L * 1024 * 1024;
@@ -66,6 +72,12 @@ public class RouteTableRoute {
         .order(100)
         .handler(BodyHandler.create(false).setBodyLimit(BODY_LIMIT))
         .handler(this::put);
+    router
+        .route(CHECK_PATH)
+        .method(HttpMethod.POST)
+        .order(100)
+        .handler(BodyHandler.create(false).setBodyLimit(BODY_LIMIT))
+        .handler(this::check);
     router.route(PATH).method(HttpMethod.GET).method(HttpMethod.HEAD).order(100).handler(this::get);
   }
 
@@ -90,6 +102,36 @@ public class RouteTableRoute {
               context
                   .vertx()
                   .<RouteTables.Outcome>executeBlocking(() -> tables.offer(body), false)
+                  .onSuccess(outcome -> answer(request, outcome))
+                  .onFailure(failure -> failed(request, failure));
+            })
+        .onFailure(failure -> unchecked(request, failure));
+  }
+
+  /**
+   * {@code POST /edge-route-table/check}: the same caller as the {@code PUT}, and the same rules
+   * ({@link RouteTables#check}), with nothing stored. {@code 200 {"edge":…,"version":v}} when this
+   * edge would accept the table, {@code 422 {"error":"<reason>"}} when it would refuse it.
+   */
+  private void check(RoutingContext context) {
+    HttpServerRequest request = context.request();
+    if (RouteTables.stripped(config)) {
+      gone(request);
+      return;
+    }
+    String presented = request.getHeader(HttpHeaders.AUTHORIZATION);
+    String publisher = config.routes().publisher();
+    admit(request, presented, () -> publisher.equals(clientId(presented)))
+        .onSuccess(
+            yes -> {
+              if (!yes) {
+                refuse(request);
+                return;
+              }
+              String body = context.body().asString();
+              context
+                  .vertx()
+                  .<RouteTables.Outcome>executeBlocking(() -> tables.check(body), false)
                   .onSuccess(outcome -> answer(request, outcome))
                   .onFailure(failure -> failed(request, failure));
             })
@@ -161,11 +203,16 @@ public class RouteTableRoute {
           json(request, 200, new JsonObject().put("held", held.held()));
       case RouteTables.Invalid invalid ->
           json(request, 422, new JsonObject().put("error", invalid.reason()));
+      case RouteTables.Valid valid ->
+          json(
+              request,
+              200,
+              new JsonObject().put("edge", valid.edge()).put("version", valid.version()));
     }
   }
 
   /**
-   * The stripped public edge's answer to both methods (qits-3262): {@code 410}, before any
+   * The stripped public edge's answer to every request here (qits-3262): {@code 410}, before any
    * credential is read. The deployer logs a failed push once per outage, until qits-3262's T8 stops
    * pushing here.
    */
