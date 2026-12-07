@@ -62,20 +62,37 @@ public class EdgeCertificateManager {
   private final AcmeLease lease;
   private final EdgeProjects projects;
   private final HetznerAccess hetzner;
+  private final PublicCertificateFetch fetch;
   private final AtomicBoolean running = new AtomicBoolean();
   private final AtomicBoolean pending = new AtomicBoolean();
 
+  /** Whether the last pass deferred to qits-certificates, so the line is written once a change. */
+  private volatile Boolean deferred;
+
+  /** For a suite: an edge that takes no certificate from qits-certificates. */
   EdgeCertificateManager(
       AcmeConfig acme,
       EdgeConfig edge,
       AcmeLease lease,
       EdgeProjects projects,
       HetznerAccess hetzner) {
+    this(acme, edge, lease, projects, hetzner, null);
+  }
+
+  @jakarta.inject.Inject
+  EdgeCertificateManager(
+      AcmeConfig acme,
+      EdgeConfig edge,
+      AcmeLease lease,
+      EdgeProjects projects,
+      HetznerAccess hetzner,
+      PublicCertificateFetch fetch) {
     this.acme = acme;
     this.edge = edge;
     this.lease = lease;
     this.projects = projects;
     this.hetzner = hetzner;
+    this.fetch = fetch;
   }
 
   void start(@Observes StartupEvent ignored) {
@@ -213,6 +230,11 @@ public class EdgeCertificateManager {
     if (!hetzner.writer()) {
       return;
     }
+    // qits-3257 C1: take what qits-certificates holds first, and order nothing while it orders
+    // itself. Without an answer from it this edge orders as it always did.
+    if (deferToQitsCertificates()) {
+      return;
+    }
     // Decided per pass: an empty token file refuses here, before anything is ordered. No token is
     // not a refusal — the DNS-01 calls then go through qits-egress with the edge's own bearer.
     HetznerBearer bearer = hetzner.bearer();
@@ -286,6 +308,31 @@ public class EdgeCertificateManager {
     if (!ordered) {
       LOG.debug("no certificate was ordered by this pass");
     }
+  }
+
+  /**
+   * Installs qits-certificates' certificate when it is newer ({@link PublicCertificateFetch}), and
+   * answers whether qits-certificates orders the certificate itself, so this edge must not: two
+   * writers would order the same names twice against Let's Encrypt's limit of 5 duplicates a week.
+   * One INFO line whenever the answer changes.
+   */
+  boolean deferToQitsCertificates() {
+    if (fetch == null || !fetch.enabled()) {
+      return false;
+    }
+    fetch.passSafely();
+    boolean now = fetch.qitsCertificatesOrders();
+    Boolean before = deferred;
+    if (before == null || before != now) {
+      deferred = now;
+      LOG.info(
+          now
+              ? "qits-certificates orders the public certificate (writer mode): this edge orders"
+                  + " nothing and installs what qits-certificates holds"
+              : "qits-certificates does not order the public certificate (follower, or not"
+                  + " reachable): this edge orders when the certificate is due");
+    }
+    return now;
   }
 
   /** How long one order holds both leases: an order's DNS waits, with room. */

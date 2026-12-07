@@ -1659,6 +1659,39 @@ since moved to qits-egress (qits-2617, below). Change a default in `application.
 `image_defaults` pair together. A non-expiring production certificate is never replaced by staging.
 Replicas use a database lease so only one of them can place an order or renew at a time.
 
+#### The certificate from qits-certificates (qits-3257 C1)
+
+The private edge takes the public certificate from qits-certificates (`PublicCertificateFetch`):
+`GET https://<env>-qits-certificates:8443/certificates/api/public-certificate`, with the `qits`
+client's bearer and `If-None-Match`, its server certificate checked against the platform anchors.
+At start every 1 s doubling to 30 s until an answer, then every 5 minutes. It installs the answer
+on `qits-edge-letsencrypt` under the ACME lease; every edge and every `tls: wildcard` service
+reloads it within a minute. Only the private edge fetches (`qits.edge.certificates.fetch-enabled`,
+set by `PrivateVariantConfigSource`), because only it mounts the volume read-write.
+
+It installs a Let's Encrypt certificate only, never the temporary platform-CA one. The answer must
+not be `temporary`, not `staging` in production mode, must chain to a root of the JDK's trust store,
+match its key, be valid now, carry `<domain>` and `*.<domain>` and nothing outside the domain, and
+expire later than what the volume holds (a missing or self-signed certificate is always replaced).
+
+Ordering stays, switched by `QITS_EDGE_ACME_ENABLED` (`qits.edge.acme.enabled`), which the private
+edge inherits from qits-edge's row. Before it orders, the edge installs qits-certificates'
+certificate, then asks `/status`: while qits-certificates answers `mode: writer`, the edge orders
+nothing. When qits-certificates is a follower or does not answer, the edge orders as before. So the
+live steps are safe in either order:
+
+1. Deploy this release, row `QITS_EDGE_ACME_ENABLED=true`. The edge still orders; qits-certificates
+   follows and serves the same certificate, so the fetch answers SAME. Rollback: the previous
+   release; nothing on the volume changed.
+2. qits-certificates becomes the writer. The edge stops ordering on its next pass and installs
+   what qits-certificates orders. Rollback: qits-certificates back to follower; the edge orders again
+   on its next pass, with no edge deploy.
+3. Row `QITS_EDGE_ACME_ENABLED=false`, deploy qits-edge-private. Rollback: the row back to `true`.
+
+A first certificate when qits-certificates is down: the volume's certificate stays served. On an
+empty volume the edge orders it itself while ordering is on; with ordering off it serves the
+bootstrap's placeholder until qits-certificates answers.
+
 #### Two writers (qits-2784)
 
 Two edges may write DNS and order the certificate: the public edge `qits-edge` and `qits-edge-private`.

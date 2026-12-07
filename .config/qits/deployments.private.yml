@@ -86,20 +86,24 @@ memory: 1024m
 # volume's owner, qits-edge, and to nothing else.
 volumes: private:wireguard:/work/.wireguard, shared:qits-edge-letsencrypt:/work/.letsencrypt
 
-# THE TWO SETTINGS this edge needs to write the zone and order the certificate, read from qits-edge's
-# own rows of the same environment (qits-2784): the node's public address (HostRecords) and the ACME
-# account e-mail. One home for each value, so the two edges can never plan or order differently. The
-# deployer refuses this edge's deployment if qits-edge holds no row for either.
+# THE SETTINGS this edge reads from qits-edge's own rows of the same environment (qits-2784), because
+# a variant has no settings of its own. The deployer refuses this edge's deployment while qits-edge
+# holds no row for any of them, so each row must exist before this file is deployed.
 #
-# The third is DNS forward mode (qits-3256): a host:port, `<env>-qits-dns:5300` (the tunnel view) at
-# the cutover; the word `off` until then (no setting is stored empty): the edge answers itself. Its own name, not
-# QITS_EDGE_DNS_FORWARD_TO, because the overlay edge inherits a different target. qits-edge must hold
-# the row before this file is deployed.
+# QITS_EDGE_DNS_NODE_ADDRESS: the node's public address (HostRecords). QITS_EDGE_ACME_EMAIL: the ACME
+# account e-mail. One home for each value, so the edges can never plan or order differently.
 #
-# The fourth is the record writer's switch (qits-3256): `false` once qits-dns writes the zone
-# (QITS_DNS_ZONE_MODE=write), so the two never fight over a name they plan differently; `true` until
-# then and for a rollback. The writer's code goes with qits-3257.
-inherit_settings: QITS_EDGE_DNS_NODE_ADDRESS, QITS_EDGE_ACME_EMAIL, QITS_EDGE_PRIVATE_DNS_FORWARD_TO, QITS_EDGE_DNS_RECORDS_ENABLED
+# QITS_EDGE_PRIVATE_DNS_FORWARD_TO, DNS forward mode (qits-3256): a host:port, `<env>-qits-dns:5300`
+# (the tunnel view); the word `off` (no setting is stored empty) and the edge answers itself. Its own
+# name, not QITS_EDGE_DNS_FORWARD_TO, because the overlay edge inherits a different target.
+#
+# QITS_EDGE_DNS_RECORDS_ENABLED, the record writer's switch (qits-3256): `false` once qits-dns writes
+# the zone (QITS_DNS_ZONE_MODE=write), so the two never fight over a name; `true` for a rollback.
+#
+# QITS_EDGE_ACME_ENABLED, whether this edge still ORDERS the certificate (qits-3257 C1): `true` until
+# qits-certificates orders it (its writer mode), then `false`. This edge installs qits-certificates'
+# certificate either way, and orders nothing while qits-certificates answers that it is the writer.
+inherit_settings: QITS_EDGE_DNS_NODE_ADDRESS, QITS_EDGE_ACME_EMAIL, QITS_EDGE_PRIVATE_DNS_FORWARD_TO, QITS_EDGE_DNS_RECORDS_ENABLED, QITS_EDGE_ACME_ENABLED
 
 # THE PUBLIC EDGE'S TEN MINUTES since edge release 2 (qits-3259 T4.2), as on the overlay edge.
 # Start-first means the successor already serves and the VIP balances onto it while this task drains,

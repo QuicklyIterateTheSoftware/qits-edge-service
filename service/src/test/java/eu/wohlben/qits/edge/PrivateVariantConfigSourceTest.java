@@ -80,7 +80,7 @@ class PrivateVariantConfigSourceTest {
         "start-first since qits-3259 T4.2: application.properties' 9m30s drain stands");
     assertNull(
         source.getValue("qits.edge.shutdown.linger"), "the linger keeps application.properties'");
-    assertEquals(24, source.getPropertyNames().size());
+    assertEquals(25, source.getPropertyNames().size());
     assertEquals(source.getPropertyNames(), source.getProperties().keySet());
     assertNull(source.getValue("qits.edge.domain"), "anything else keeps its default");
     assertNull(

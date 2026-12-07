@@ -13,6 +13,7 @@ import java.io.Reader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.ServiceLoader;
@@ -110,6 +111,37 @@ class NativeConfigResolutionTest {
     assertEquals("true", config.getRawValue("qits.trust.enabled"));
     assertEquals("true", config.getRawValue("qits.edge.acme.enabled"), "still orders: %prod true");
     assertEquals("80", config.getRawValue("quarkus.http.port"));
+    assertEquals("true", config.getRawValue("qits.edge.certificates.fetch-enabled"));
+  }
+
+  @Test
+  void theOrderingSwitchIsTheInheritedSettingInTheNativeImage() throws Exception {
+    // qits-3257 C1: QITS_EDGE_ACME_ENABLED=false turns the private edge's ordering off, over the
+    // properties' %prod true, at whatever ordinal the file sits.
+    Map<String, String> off = new HashMap<>(PRIVATE_EDGE);
+    off.put("QITS_EDGE_ACME_ENABLED", "false");
+    for (int ordinal : new int[] {0, 250}) {
+      SmallRyeConfig config = config(runtimeValues(), ordinal, off);
+      assertEquals("false", config.getValue("qits.edge.acme.enabled", String.class), "" + ordinal);
+      assertEquals(
+          "true",
+          config.getValue("qits.edge.certificates.fetch-enabled", String.class),
+          "it still installs qits-certificates' certificate");
+    }
+    off.put("QITS_EDGE_ACME_ENABLED", "true");
+    assertEquals(
+        "true", config(runtimeValues(), 0, off).getValue("qits.edge.acme.enabled", String.class));
+  }
+
+  @Test
+  void noOtherEdgeFetchesTheCertificate() throws Exception {
+    for (Map<String, String> edge : List.of(OVERLAY_EDGE, SEED_EDGE, PUBLIC_EDGE)) {
+      SmallRyeConfig config = config(runtimeValues(), 0, edge);
+      assertTrue(
+          config.getOptionalValue("qits.edge.certificates.fetch-enabled", String.class).isEmpty()
+              || "false".equals(config.getRawValue("qits.edge.certificates.fetch-enabled")),
+          edge.toString());
+    }
   }
 
   @Test

@@ -219,6 +219,10 @@ public class PrivateVariantConfigSource implements ConfigSource {
     values.put(
         "qits.workload-certificate.url",
         "http://${QITS_ENVIRONMENT:dev}-qits-certificates:8080/certificates/api/workload-certificates");
+    // It takes the public certificate from qits-certificates and installs it on the shared volume,
+    // the one edge that mounts it read-write (qits-3257 C1, PublicCertificateFetch). Whether it
+    // still ORDERS is qits.edge.acme.enabled, the inherited setting QITS_EDGE_ACME_ENABLED.
+    values.put("qits.edge.certificates.fetch-enabled", "true");
     VALUES = Collections.unmodifiableMap(values);
 
     Map<String, String> overlay = shared;
