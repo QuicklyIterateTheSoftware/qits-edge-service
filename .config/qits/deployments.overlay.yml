@@ -71,6 +71,12 @@ memory: 1024m
 # — which Quarkus' TLS registry reloads. No `private:` volume: no WireGuard key.
 volumes: shared:qits-edge-letsencrypt:/work/.letsencrypt:ro
 
+# DNS FORWARD MODE (qits-3256), read from qits-edge's own setting of the same environment, because a
+# variant has no settings of its own. A host:port, `<env>-qits-dns:53` (the overlay view) at the
+# cutover; EMPTY until then, and empty is off: the edge answers itself. The deployer refuses this
+# edge's deployment while qits-edge holds no row for it, so the empty row must exist first.
+inherit_settings: QITS_EDGE_OVERLAY_DNS_FORWARD_TO
+
 # THE PUBLIC EDGE'S TEN MINUTES, not the private edge's one (qits-2223). Start-first means the
 # successor is already serving and the VIP balances onto it while this task drains, so a long drain
 # costs nothing and lets a transfer in flight finish. The drain bound is application.properties'

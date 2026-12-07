@@ -481,7 +481,7 @@ declares it — `exposure: private`, its own databases, `cap_add: NET_ADMIN`, `p
 and nothing else, its own `private:wireguard` volume and the public edge's
 `qits-edge-letsencrypt` **read-write** (qits-2784: it renews onto it once it is the writer, see
 [Two writers](#two-writers-qits-2784)), and `inherit_settings: QITS_EDGE_DNS_NODE_ADDRESS,
-QITS_EDGE_ACME_EMAIL`, read from qits-edge's own settings.
+QITS_EDGE_ACME_EMAIL, QITS_EDGE_PRIVATE_DNS_FORWARD_TO`, read from qits-edge's own settings.
 
 **`qits-private` alone, not `qits-net` too** (owner ruling, epic qits-2174): nothing private and
 nothing a private service uses sits on `qits-net`. `qits-private` is an attachable overlay without
@@ -588,7 +588,13 @@ client's id. No address yet, or no answer within `qits.edge.dns.upstream-timeout
 SERVFAIL. The routes view is not waited for. A malformed query or another opcode is still answered
 here. An address that is one of this responder's own sockets is never used. The cutovers set it to
 `<env>-qits-dns:5300` on the private edge and `<env>-qits-dns:53` on the overlay edge. Unset, the
-default, the edge answers itself as described above. The start line says which:
+default, the edge answers itself as described above. A variant has no settings of its own, so each
+reads a qits-edge setting of its own name, declared in `inherit_settings:`, and
+`PrivateVariantConfigSource` turns it into `qits.edge.dns.forward-to`:
+`QITS_EDGE_PRIVATE_DNS_FORWARD_TO` (deployments.private.yml) and `QITS_EDGE_OVERLAY_DNS_FORWARD_TO`
+(deployments.overlay.yml). Empty is off. The deployer refuses a variant whose inherited key qits-edge
+holds no row for, so both rows must exist, empty, before a release with these files deploys. The
+start line says which:
 
     … ttl 30s; other names on the tunnel relayed too: every query goes to dev-qits-dns:5300 (forward mode)
 
@@ -1074,6 +1080,8 @@ a file.
 | `qits.edge.wireguard.endpoints-file` | `QITS_EDGE_WIREGUARD_ENDPOINTS_FILE` | `/work/.wireguard/endpoints.json` | Where the private edge saves each peer's last endpoint for the qits-3259 gateway — see *Endpoint export* |
 | `qits.edge.public.enabled` | `QITS_EDGE_PUBLIC_ENABLED` | `true`; `false` under `%prod`; `true` on the seed edge | Whether a `public` edge serves `PlatformApps` labels and a route table (qits-3262) — see *The public edge is stripped* |
 | `qits.edge.dns.forward-to` | `QITS_EDGE_DNS_FORWARD_TO` | — | Forward mode (qits-3256): a `host:port`; set, every DNS socket relays every query to it (looked up every 5 s, 2 s timeout, then SERVFAIL) — see *The private edge* |
+| — | `QITS_EDGE_PRIVATE_DNS_FORWARD_TO` | empty | A qits-edge setting the private variant inherits and turns into `qits.edge.dns.forward-to` (qits-3256); empty is off |
+| — | `QITS_EDGE_OVERLAY_DNS_FORWARD_TO` | empty | A qits-edge setting the overlay variant inherits and turns into `qits.edge.dns.forward-to` (qits-3256); empty is off |
 | `qits.edge.dns.node-address` | `QITS_EDGE_DNS_NODE_ADDRESS` | — | The node's public address, IPv4 and/or IPv6 literals comma separated; the public edge writes it as `node.<domain>` and the apex, and every public name as a CNAME to `node.<domain>.`. Set by `qits-bootstrap-cli` (qits-2293); empty, no public record is written or deleted — see *Host records in public DNS* |
 | `qits.edge.listen.allowed-local-cidrs` | `QITS_EDGE_LISTEN_ALLOWED_LOCAL_CIDRS` | — (any) | Local addresses a connection may arrive on, as CIDR blocks; set, anything else is closed before routing and the loopback is always added |
 | `qits.edge.wireguard.peers` | `QITS_EDGE_WIREGUARD_PEERS` | — | Static peers, `name:base64PublicKey:tunnelIp` comma separated; names the caller in the private edge's peer log. A malformed entry is dropped with a WARN |

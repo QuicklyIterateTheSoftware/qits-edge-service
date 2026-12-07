@@ -90,7 +90,12 @@ volumes: private:wireguard:/work/.wireguard, shared:qits-edge-letsencrypt:/work/
 # own rows of the same environment (qits-2784): the node's public address (HostRecords) and the ACME
 # account e-mail. One home for each value, so the two edges can never plan or order differently. The
 # deployer refuses this edge's deployment if qits-edge holds no row for either.
-inherit_settings: QITS_EDGE_DNS_NODE_ADDRESS, QITS_EDGE_ACME_EMAIL
+#
+# The third is DNS forward mode (qits-3256): a host:port, `<env>-qits-dns:5300` (the tunnel view) at
+# the cutover; EMPTY until then, and empty is off: the edge answers itself. Its own name, not
+# QITS_EDGE_DNS_FORWARD_TO, because the overlay edge inherits a different target. qits-edge must hold
+# the row, empty, before this file is deployed.
+inherit_settings: QITS_EDGE_DNS_NODE_ADDRESS, QITS_EDGE_ACME_EMAIL, QITS_EDGE_PRIVATE_DNS_FORWARD_TO
 
 # NOT the public edge's ten minutes (qits-2223). Stop-first means no successor while this task drains,
 # so the drain is downtime for every private name and the tunnel: a stuck drain under the inherited

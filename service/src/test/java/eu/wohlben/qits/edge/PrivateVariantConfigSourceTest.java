@@ -529,4 +529,83 @@ class PrivateVariantConfigSourceTest {
     }
     assertTrue(listed);
   }
+
+  /** A source for {@code variant} whose environment holds {@code vars} too. */
+  private static PrivateVariantConfigSource source(String variant, Map<String, String> vars) {
+    return new PrivateVariantConfigSource(
+        name -> PrivateVariantConfigSource.VARIANT.equals(name) ? variant : vars.get(name));
+  }
+
+  @Test
+  void forwardModeIsOffWhenTheVariablesAreUnsetOrBlank() {
+    // qits-3256: unset, or the empty row the deployer passes as `KEY=`, is today's edge exactly.
+    for (Map<String, String> vars :
+        List.of(
+            Map.<String, String>of(),
+            Map.of(
+                PrivateVariantConfigSource.PRIVATE_FORWARD_TO, "",
+                PrivateVariantConfigSource.OVERLAY_FORWARD_TO, "  "))) {
+      PrivateVariantConfigSource privateEdge = source("private", vars);
+      PrivateVariantConfigSource overlayEdge = source("overlay", vars);
+      assertNull(privateEdge.getValue(PrivateVariantConfigSource.FORWARD_TO_KEY), vars.toString());
+      assertNull(overlayEdge.getValue(PrivateVariantConfigSource.FORWARD_TO_KEY), vars.toString());
+      assertEquals(PrivateVariantConfigSource.VALUES, privateEdge.getProperties());
+      assertEquals(PrivateVariantConfigSource.OVERLAY, overlayEdge.getProperties());
+    }
+  }
+
+  @Test
+  void eachVariantForwardsToItsOwnTarget() {
+    Map<String, String> vars =
+        Map.of(
+            PrivateVariantConfigSource.PRIVATE_FORWARD_TO, " dev-qits-dns:5300 ",
+            PrivateVariantConfigSource.OVERLAY_FORWARD_TO, "dev-qits-dns:53");
+
+    PrivateVariantConfigSource privateEdge = source("private", vars);
+    assertEquals(
+        "dev-qits-dns:5300", privateEdge.getValue(PrivateVariantConfigSource.FORWARD_TO_KEY));
+    assertTrue(privateEdge.getPropertyNames().contains(PrivateVariantConfigSource.FORWARD_TO_KEY));
+    assertEquals(
+        "dev-qits-dns:53",
+        source("overlay", vars).getValue(PrivateVariantConfigSource.FORWARD_TO_KEY));
+
+    assertNull(
+        source(null, vars).getValue(PrivateVariantConfigSource.FORWARD_TO_KEY),
+        "the public edge reads neither");
+    assertNull(
+        source("private", Map.of(PrivateVariantConfigSource.OVERLAY_FORWARD_TO, "dev-qits-dns:53"))
+            .getValue(PrivateVariantConfigSource.FORWARD_TO_KEY),
+        "the private edge never takes the overlay edge's target");
+  }
+
+  @Test
+  void theForwardTargetReachesTheConfigAndAnEnvVarStillWins() {
+    SmallRyeConfig forwarding =
+        new SmallRyeConfigBuilder()
+            .withSources(
+                source(
+                    "overlay",
+                    Map.of(PrivateVariantConfigSource.OVERLAY_FORWARD_TO, "dev-qits-dns:53")))
+            .build();
+    assertEquals(
+        "dev-qits-dns:53",
+        forwarding.getOptionalValue("qits.edge.dns.forward-to", String.class).orElseThrow());
+
+    SmallRyeConfig overridden =
+        new SmallRyeConfigBuilder()
+            .withSources(new EnvConfigSource(Map.of("QITS_EDGE_DNS_FORWARD_TO", "other:53"), 300))
+            .withSources(
+                source(
+                    "overlay",
+                    Map.of(PrivateVariantConfigSource.OVERLAY_FORWARD_TO, "dev-qits-dns:53")))
+            .build();
+    assertEquals("other:53", overridden.getRawValue("qits.edge.dns.forward-to"));
+
+    SmallRyeConfig off =
+        new SmallRyeConfigBuilder()
+            .withSources(
+                source("private", Map.of(PrivateVariantConfigSource.PRIVATE_FORWARD_TO, "")))
+            .build();
+    assertTrue(off.getOptionalValue("qits.edge.dns.forward-to", String.class).isEmpty());
+  }
 }

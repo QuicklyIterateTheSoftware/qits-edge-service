@@ -95,6 +95,23 @@ public class PrivateVariantConfigSource implements ConfigSource {
 
   static final String DNS_TOKEN = "QITS_DNS_HETZNER_TOKEN";
 
+  /**
+   * DNS forward mode for the private edge (qits-3256): a setting of qits-edge that {@code
+   * deployments.private.yml} inherits, such as {@code dev-qits-dns:5300}, the tunnel view. Blank or
+   * unset: no forward mode.
+   */
+  static final String PRIVATE_FORWARD_TO = "QITS_EDGE_PRIVATE_DNS_FORWARD_TO";
+
+  /**
+   * DNS forward mode for the overlay edge (qits-3256): a setting of qits-edge that {@code
+   * deployments.overlay.yml} inherits, such as {@code dev-qits-dns:53}, the overlay view. Blank or
+   * unset: no forward mode.
+   */
+  static final String OVERLAY_FORWARD_TO = "QITS_EDGE_OVERLAY_DNS_FORWARD_TO";
+
+  /** The key both variables set, read by {@code TunnelDnsConfig#forwardTo()}. */
+  static final String FORWARD_TO_KEY = "qits.edge.dns.forward-to";
+
   static final int ORDINAL = 275;
 
   /** The private edge's values, in the order they are documented in README.md. */
@@ -259,10 +276,26 @@ public class PrivateVariantConfigSource implements ConfigSource {
       return seed() ? SEED : Map.of();
     }
     return switch (value.strip()) {
-      case PRIVATE -> VALUES;
-      case OVERLAY_VARIANT -> OVERLAY;
+      case PRIVATE -> withForwardTo(VALUES, PRIVATE_FORWARD_TO);
+      case OVERLAY_VARIANT -> withForwardTo(OVERLAY, OVERLAY_FORWARD_TO);
       default -> Map.of();
     };
+  }
+
+  /**
+   * {@code values} plus {@code qits.edge.dns.forward-to} from the variant's own variable
+   * (qits-3256), when that is not blank. A variant has no settings of its own, and the two variants
+   * need different targets (5300 and 53), so each reads a name of its own that it inherits from
+   * qits-edge. Blank, the stored "off": {@code values} unchanged, so the edge answers itself.
+   */
+  private Map<String, String> withForwardTo(Map<String, String> values, String variable) {
+    String target = env.apply(variable);
+    if (blank(target)) {
+      return values;
+    }
+    Map<String, String> forwarding = new LinkedHashMap<>(values);
+    forwarding.put(FORWARD_TO_KEY, target.strip());
+    return Collections.unmodifiableMap(forwarding);
   }
 
   /** Whether this main deployment holds a Hetzner token, i.e. is the bootstrap's seed edge. */
