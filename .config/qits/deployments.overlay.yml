@@ -73,8 +73,8 @@ volumes: shared:qits-edge-letsencrypt:/work/.letsencrypt:ro
 
 # DNS FORWARD MODE (qits-3256), read from qits-edge's own setting of the same environment, because a
 # variant has no settings of its own. A host:port, `<env>-qits-dns:53` (the overlay view) at the
-# cutover; EMPTY until then, and empty is off: the edge answers itself. The deployer refuses this
-# edge's deployment while qits-edge holds no row for it, so the empty row must exist first.
+# cutover; the word `off` until then (no setting is stored empty): the edge answers itself. The deployer refuses this
+# edge's deployment while qits-edge holds no row for it, so the row must exist first.
 inherit_settings: QITS_EDGE_OVERLAY_DNS_FORWARD_TO
 
 # THE PUBLIC EDGE'S TEN MINUTES, not the private edge's one (qits-2223). Start-first means the

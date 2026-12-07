@@ -97,17 +97,20 @@ public class PrivateVariantConfigSource implements ConfigSource {
 
   /**
    * DNS forward mode for the private edge (qits-3256): a setting of qits-edge that {@code
-   * deployments.private.yml} inherits, such as {@code dev-qits-dns:5300}, the tunnel view. Blank or
-   * unset: no forward mode.
+   * deployments.private.yml} inherits, such as {@code dev-qits-dns:5300}, the tunnel view. Blank,
+   * unset or {@code off}: no forward mode.
    */
   static final String PRIVATE_FORWARD_TO = "QITS_EDGE_PRIVATE_DNS_FORWARD_TO";
 
   /**
    * DNS forward mode for the overlay edge (qits-3256): a setting of qits-edge that {@code
-   * deployments.overlay.yml} inherits, such as {@code dev-qits-dns:53}, the overlay view. Blank or
-   * unset: no forward mode.
+   * deployments.overlay.yml} inherits, such as {@code dev-qits-dns:53}, the overlay view. Blank,
+   * unset or {@code off}: no forward mode.
    */
   static final String OVERLAY_FORWARD_TO = "QITS_EDGE_OVERLAY_DNS_FORWARD_TO";
+
+  /** The stored value that means no forward mode: a setting cannot be stored empty. */
+  static final String FORWARD_OFF = "off";
 
   /** The key both variables set, read by {@code TunnelDnsConfig#forwardTo()}. */
   static final String FORWARD_TO_KEY = "qits.edge.dns.forward-to";
@@ -286,11 +289,13 @@ public class PrivateVariantConfigSource implements ConfigSource {
    * {@code values} plus {@code qits.edge.dns.forward-to} from the variant's own variable
    * (qits-3256), when that is not blank. A variant has no settings of its own, and the two variants
    * need different targets (5300 and 53), so each reads a name of its own that it inherits from
-   * qits-edge. Blank, the stored "off": {@code values} unchanged, so the edge answers itself.
+   * qits-edge. Blank or the word {@code off}: {@code values} unchanged, so the edge answers itself.
+   * The word exists because qits-deployments stores no empty setting, and refuses a variant whose
+   * inherited key has no row.
    */
   private Map<String, String> withForwardTo(Map<String, String> values, String variable) {
     String target = env.apply(variable);
-    if (blank(target)) {
+    if (blank(target) || FORWARD_OFF.equalsIgnoreCase(target.strip())) {
       return values;
     }
     Map<String, String> forwarding = new LinkedHashMap<>(values);

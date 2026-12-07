@@ -537,14 +537,18 @@ class PrivateVariantConfigSourceTest {
   }
 
   @Test
-  void forwardModeIsOffWhenTheVariablesAreUnsetOrBlank() {
-    // qits-3256: unset, or the empty row the deployer passes as `KEY=`, is today's edge exactly.
+  void forwardModeIsOffWhenTheVariablesAreUnsetBlankOrOff() {
+    // qits-3256: unset, blank, or the stored word `off` (no setting is stored empty) is today's
+    // edge exactly.
     for (Map<String, String> vars :
         List.of(
             Map.<String, String>of(),
             Map.of(
                 PrivateVariantConfigSource.PRIVATE_FORWARD_TO, "",
-                PrivateVariantConfigSource.OVERLAY_FORWARD_TO, "  "))) {
+                PrivateVariantConfigSource.OVERLAY_FORWARD_TO, "  "),
+            Map.of(
+                PrivateVariantConfigSource.PRIVATE_FORWARD_TO, "off",
+                PrivateVariantConfigSource.OVERLAY_FORWARD_TO, " OFF "))) {
       PrivateVariantConfigSource privateEdge = source("private", vars);
       PrivateVariantConfigSource overlayEdge = source("overlay", vars);
       assertNull(privateEdge.getValue(PrivateVariantConfigSource.FORWARD_TO_KEY), vars.toString());
