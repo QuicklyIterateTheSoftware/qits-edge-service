@@ -27,12 +27,12 @@
         <google-java-format.version>1.28.0</google-java-format.version>
         <qits.eventstream.version>2026.1018.151251</qits.eventstream.version>
         <!-- qits-http-core: only its @RawHttpClient, on the acme module's two clients to external hosts. -->
-        <qits.http-core.version>2026.1208.172458</qits.http-core.version>
+        <qits.http-core.version>2026.1208.225022</qits.http-core.version>
         <!-- qits-trust-core: the edge's workload certificate (WorkloadCertificate, qits-2758) and
              PlatformTrust, for its Hetzner calls to qits-egress' TLS proxy listener (qits-2760).
              FIRST ADOPTION, pinned by hand at the release matching http-core (it links that very
              release); qits-maintenance's bumps move it with http-core from here on. -->
-        <qits.trust-core.version>2026.1208.172458</qits.trust-core.version>
+        <qits.trust-core.version>2026.1208.225022</qits.trust-core.version>
         <!-- eu.wohlben.qits.id.Ids.newId(): the v7 id generator, qits-2910. One class, no
              transitive dependency of its own, used by both acme (PemCertificateStore) and
              service (AcmeLease, PrivateEdgeAnnouncer, TelemetryBuffer) — pinned here, shared,
