@@ -37,7 +37,7 @@
         <failsafe-plugin.version>${surefire-plugin.version}</failsafe-plugin.version>
         <spotless-plugin.version>2.44.5</spotless-plugin.version>
         <google-java-format.version>1.28.0</google-java-format.version>
-        <qits.eventstream.version>2026.1209.172256</qits.eventstream.version>
+        <qits.eventstream.version>2026.1210.84450</qits.eventstream.version>
         <!-- qits-telemetry-core (epic qits-428, qits-2188): the three OTLP/HTTP exporters as CDI
              beans whose header supplier attaches the `qits` oidc client's current bearer, so
              traces, logs and metrics reach qits-observability however this process is dialling it
@@ -45,7 +45,7 @@
              variant (qits.telemetry.endpoint in application.properties). No BOM here, so the
              version is a property like qits.eventstream.version above; pinned to the same release
              qits-orchestrator-service carries. Published by qits-integrations-quarkus. -->
-        <qits.telemetry-core.version>2026.1106.507</qits.telemetry-core.version>
+        <qits.telemetry-core.version>2026.1210.75731</qits.telemetry-core.version>
 
         <!-- The user-story framework (TEST SCOPE ONLY): ForwardAuthBootstrapIT is written as
              @UserStory methods, so the packaged forward-auth proof doubles as documentation —
