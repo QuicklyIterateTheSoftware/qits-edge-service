@@ -2039,85 +2039,19 @@ class EdgeRoutingTest {
     assertNotNull(routes.serviceHost("dev", "ci"));
 
     // Out of the public table and into its withdrawn list, so the host, the route and the
-    // navigation row all go. The name is not a 404, though: the withdrawal says the private edge
-    // serves it, so a request that reached this edge was misdirected by its resolver — 421, and the
-    // HTTP/1.1 connection closed so the client's next request resolves again (qits-2223).
+    // navigation row all go, and the name is the ordinary 404 (the private edge is retired).
     seed.deploy(exposedCi("private", at.plusMillis(1)));
     assertNull(routes.serviceHost("dev", "ci"));
     assertNull(routes.resolve("dev", "qits-ci", "/ci/api/runs"));
     assertTrue(
         routes.navigation("dev").stream()
             .noneMatch(entry -> "qits-ci".equals(entry.application())));
-    EdgeClient.Answer misdirected =
-        client().get("ci.dev.acme.example.com", "/ci/api/runs", token());
-    assertEquals(421, misdirected.status(), misdirected.body());
-    assertEquals(List.of("close"), misdirected.headerValues("connection"));
-    assertTrue(misdirected.body().startsWith("`ci` is served only by the private edge"));
-    assertTrue(misdirected.body().contains("100.96.0.1"), misdirected.body());
-    assertTrue(misdirected.headerValues("retry-after").isEmpty(), "nothing to wait for here");
-    // A label nobody publishes or withdraws is still the ordinary 404.
+    assertEquals(404, client().get("ci.dev.acme.example.com", "/ci/api/runs", token()).status());
     assertEquals(404, client().get("nosuch.dev.acme.example.com", "/", token()).status());
 
     // Back inside the class, the next table restores it.
     seed.deploy(exposedCi("both", at.plusMillis(2)));
     assertNotNull(routes.serviceHost("dev", "ci"));
-  }
-
-  @Test
-  void aPlatformLabelIsServedFromCodeUntilTheTableWithdrawsItAsPrivate() {
-    // qits-2747, qits-2829: `registry` is a code label, so it is served with no word from the
-    // table (the bootstrap's seed edge pushes through it before anything is published).
-    assertEquals(
-        "registry-dev",
-        client().get("registry.dev.acme.example.com", "/v2/", token()).line("upstream"));
-
-    // Once the deployer says qits-artifacts is private, the public edge stops answering it from
-    // code and the name is misdirected, as every private app's is.
-    Instant at = Instant.now();
-    seed.deploy(privateArtifacts(at));
-    EdgeClient.Answer misdirected = client().get("registry.dev.acme.example.com", "/v2/", token());
-    assertEquals(421, misdirected.status(), misdirected.body());
-    assertTrue(
-        misdirected.body().startsWith("`registry` is served only by the private edge"),
-        misdirected.body());
-    assertEquals(
-        421,
-        client().get("registry.dev.acme.example.com", "/token", token()).status(),
-        "the docker realm too: the private edge answers it");
-    assertEquals(
-        "registry-prod",
-        client().get("registry.prod.acme.example.com", "/v2/", token()).line("upstream"),
-        "withdrawals are per environment");
-  }
-
-  /** qits-artifacts withdrawn to the private edge in dev, its host `registry`. */
-  private JsonObject privateArtifacts(Instant at) {
-    Upstream upstream = upstream("qits.edge.apps.registry.hosts.dev");
-    return new JsonObject()
-        .put("applicationName", "qits-artifacts")
-        .put("environmentName", "dev")
-        .put("browserHost", "registry")
-        .put("exposure", "private")
-        .put(
-            "endpoints",
-            new io.vertx.core.json.JsonArray()
-                .add(endpoint("/artifacts", upstream))
-                .add(endpoint("/v2", upstream)));
-  }
-
-  @Test
-  void aMisdirectedNameOnHttp2IsAnswered421WithNoConnectionHeader() {
-    // HTTP/2 carries no Connection header (RFC 9113 §8.2.2); the 421 is followed by a graceful
-    // GOAWAY instead (qits-2794), which MisdirectedConnectionsTest proves on the wire.
-    Instant at = Instant.now();
-    seed.deploy(exposedCi(null, at));
-    seed.deploy(exposedCi("private", at.plusMillis(1)));
-    EdgeClient.Answer misdirected = http2().get("ci.dev.acme.example.com", "/ci/api/runs", token());
-    assertEquals(HttpVersion.HTTP_2, misdirected.version());
-    assertEquals(421, misdirected.status(), misdirected.body());
-    assertTrue(misdirected.headerValues("connection").isEmpty());
-    assertTrue(misdirected.body().startsWith("`ci` is served only by the private edge"));
-    seed.deploy(exposedCi("both", at.plusMillis(2)));
   }
 
   @Test
@@ -2128,14 +2062,14 @@ class EdgeRoutingTest {
     seed.deploy(exposedCi("private", at.plusMillis(1)));
 
     // The withdrawal keeps the host for the navigation and nothing that routes: no vhost, no path,
-    // no applicationHosts row — the name is misdirected (421, qits-2223) even with a good token.
+    // no applicationHosts row — the name is a 404 even with a good token.
     assertEquals(
         new EdgeRoutes.Withdrawn("ci", "private"), routes.withdrawnHosts("dev").get("qits-ci"));
     assertNull(routes.serviceHost("dev", "ci"));
     assertNull(routes.applicationHost("dev", "qits-ci"));
     assertFalse(routes.applicationHosts("dev").containsKey("qits-ci"));
     assertNull(routes.resolve("dev", "qits-ci", "/ci/api/runs"));
-    assertEquals(421, client().get("ci.dev.acme.example.com", "/ci/api/runs", token()).status());
+    assertEquals(404, client().get("ci.dev.acme.example.com", "/ci/api/runs", token()).status());
 
     // Anonymous, and with a token the gate refuses: exactly today's document, no private name.
     for (Map<String, String> credential :

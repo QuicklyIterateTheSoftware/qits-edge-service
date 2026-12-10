@@ -165,8 +165,7 @@ public class NavigationRoute {
             .put("slots", slots)
             .put("applications", applications);
 
-    Map<String, EdgeRoutes.Withdrawn> withdrawn =
-        config.exposure() == ExposureClass.PUBLIC ? routes.withdrawnHosts(environment) : Map.of();
+    Map<String, EdgeRoutes.Withdrawn> withdrawn = routes.withdrawnHosts(environment);
     if (withdrawn.isEmpty()) {
       // Nothing private to name, so no credential to check: the anonymous answer, at no cost.
       answer(context, document);

@@ -15,37 +15,19 @@ deploys nothing. The edges are retired with `qits deployments retire`.
 
 ## The public edge is stripped (qits-3262)
 
-The deployed main deployment, `qits-edge`, serves nothing any more. Every service is private, and
-qits-public takes the public host. So since qits-3262:
+Under `%prod` the edge serves nothing: qits-public takes the public host.
 
-- **It publishes no port.** `.config/qits/deployments.yml` has no `publishes` and no
-  `publish_mode`. Its liveness check (`/q/health/live`, run inside the container) still passes.
-- **It answers no `PlatformApps` label.** `registry` and `idp` read as unknown names, as on the
-  private edge.
+- **It answers no `PlatformApps` label.** `registry` and `idp` read as unknown names.
 - **It accepts no route table.** `PUT` and `GET /edge-route-table` answer `410`, and a stored table
   is not served. Every request is a `404` or the door's answer.
-- **The private edge no longer pulls its telemetry** from `node.<domain>`. Its buffer keeps its cap
-  and drops its oldest batches.
 
 The switch is `qits.edge.public.enabled` (`QITS_EDGE_PUBLIC_ENABLED`): `true` in
-`application.properties`, `false` under `%prod`. It is read only by a `public` edge. The deployment
-stays, because the two variants are declared in its file; it goes with them in qits-3261.
-
-**The bootstrap's seed edge keeps serving.** It is the same image, started by the bootstrap's stack
-file with its own ports (`${PORT}` and `443`) and its own settings. That file already hands it a
-Hetzner token, `QITS_EDGE_ACME_HETZNER_TOKEN_FILE`, and a main deployment with a token is how
-`PrivateVariantConfigSource` recognises the seed edge (qits-2773). Its `SEED` map now also states
-`qits.edge.public.enabled=true` (ordinal 275, above the `%prod` line), so on a cold boot the seed edge
-serves `registry` and `idp` from code, accepts the deployer's route table, and orders the first
-certificate exactly as before. No bootstrap change is needed. `QITS_EDGE_PUBLIC_ENABLED=true` on any
-edge turns serving back on as well.
+`application.properties`, `false` under `%prod`.
 
 ## Deployment routes
 
-`qits-deployments` builds **one route table per edge** and pushes it (epic qits-2174): `public` for
-this edge's public variant, `private` for the private one — which the overlay edge serves too
-(qits-2304, see *The overlay edge*). The table is the whole of what an edge
-routes — the edge keeps no projection of deployment events any more. Each entry is one application in
+A route table is pushed to the edge (epic qits-2174), named `public`. The table is the whole of
+what the edge routes — the edge keeps no projection of deployment events any more. Each entry is one application in
 one environment:
 
 - **`endpoints`** — `path`, `upstreamHost`, `upstreamPort`, in declaration order. The **first** is the
@@ -60,10 +42,8 @@ one environment:
   `position` is not: the document breaks that tie by label, whether the two entries belong to one
   application or to two.
 
-The public table also lists **`withdrawn`** applications — the private ones, with the host they
-answer to on the private edge. They route nothing here; `/main-navigation` names them to an admitted
-caller, a request for one is a `421` (qits-2223), and the public DNS zone points them at the tunnel
-(qits-2273). The private table's `withdrawn` is empty.
+The table also lists **`withdrawn`** applications with their host. They route nothing here (a
+request for one is a `404`); `/main-navigation` names them to an admitted caller.
 
 **A table is accepted whole or refused whole** (`RouteTables`): it must name this edge, carry a
 positive `version`, and publish no path another application in that environment publishes, no host
@@ -101,113 +81,11 @@ durable consumers' claim ledger (the variables named by the qits-eventstream lib
 `qits.eventstream.enabled` is left on in deployments; development and test profiles turn it off
 while Flyway still migrates both stores.
 
-### Startup serves the cached table; the private edge also fetches
+### Under %prod the edge reads no qits-events (qits-2773)
 
-**The boot serves the stored table first** (`RouteTables.load`), before the HTTP server takes a
-request and before anything is pushed or fetched: a restarted or redeployed edge routes exactly what
-it routed when it stopped, and logs `route table <edge> <v> served from the cache`. A newer table
-replaces it the moment it is stored.
-
-**The private edge fetches at start** (`RouteTableFetch`): `GET
-${qits.edge.routes.url}/deployments/api/edge-routes/private` with the `qits` oidc client's bearer,
-on a virtual thread, retried after 1, 2, 4 … 30 s until the deployer answers, with one WARN `route
-table fetch failed: <reason>`. `qits.edge.routes.url` (`http://<env>-qits-deployments:8080`) is
-stated by `PrivateVariantConfigSource` alone, because both sit on `qits-private`. The overlay edge
-(qits-2304) fetches the same way and the same table, `private`: the fetch runs for any edge whose
-class is `private` and that states the url, and the variant source states it for both. **The public edge
-never fetches**: it sits on `qits-net`, the deployer on `qits-private`, and nothing bridges them, so
-it serves its cached table and waits for a push — which the deployer sends after every public-edge
-deploy, and on each observation pass while the edge reports an older version.
-
-**Readiness** (`/q/health/ready`, `EdgeRoutes.ready`, reported as `route-table: <version|none>`):
-
-- **the private edge** is ready once a table is loaded — from its cache at boot, or from the fetch or
-  a push on an empty database. Until then every request but the edge's own `/q` (on its own names —
-  see below) and `/main-navigation` answers `503 Retry-After: 1`, and the tunnel DNS answers
-  SERVFAIL, so a private name is never sent anywhere on the strength of nothing.
-- **the public edge** is ready with a table, **or with none ever received**. The deployer pushes its
-  first table only once the edge reports healthy, so a public edge that waited for that push would
-  wait forever. A cold start — an empty database — therefore serves the **platform app labels**
-  (`PlatformApps`: `registry`, `idp`) from code — until a loaded table withdraws one as `private`,
-  then it is the `421` every private app's name is (qits-2747, qits-2829) — every other name as the `404`
-  it is until the first push a few seconds later, and an empty `/main-navigation`.
-
-The platform labels are code for a second reason (qits-1403): the edge's own project and peer
-catch-ups dial qits-events, and qits-events fetches the keys it checks that call's token with from
-`https://idp.qits.<domain>/idp/jwks` — through the edge — so `idp` can never wait for anything the
-edge has not got yet. Nothing withdraws on a table's word until one is actually loaded
-(`EdgeRoutes.tableLoaded`).
-
-### Which edge reads qits-events (qits-2773)
-
-An edge reads qits-events if it is a variant (`qits-edge-private`, `qits-edge-overlay`) or holds a
-Hetzner token (the bootstrap's seed edge). The deployed public edge `qits-edge` does not. It sits on
-`qits-net` alone, qits-events moves to `qits-private` (qits-2739), and nothing it does needs events
-any more: qits-edge-private writes DNS and orders the certificate (qits-2784), and wg0 is the
-private edge's. So `application.properties` turns its bus off (`%prod.qits.eventstream.enabled=false`)
-and its catch-up barrier down (`%prod.qits.edge.catchup.required=false`). Its listeners never fire,
-and its router routes on the persisted `edge_project` rows; `<app>.qits.<domain>` routes even for
-an unread `qits` (see below). It logs one INFO line at boot, `this edge reads no qits-events
-(qits-2773): it routes on the N persisted project(s) and writes no DNS or certificate`.
-
-`PrivateVariantConfigSource` turns both keys back on for the two variants and, through a third map,
-for a main deployment with `QITS_EDGE_ACME_HETZNER_TOKEN_FILE` or `QITS_DNS_HETZNER_TOKEN` and no
-`QITS_VARIANT`: the seed edge, a writer in direct mode, which needs `ProjectCreated(qits)` for its
-first certificate. Reading events follows being a writer, so there is no new setting. If egress ever
-moved back to `qits-net` (a qits-2745 rollback), the public edge would write again on its persisted
-slugs; only `qits` exists today, so that is accepted.
-
-The catch-up below describes the edges that read events.
-
-**Swarm's healthcheck is liveness, `/q/health/live`, not readiness** (qits-2160). A not-ready edge
-must still receive traffic: the barrier lives inside the router, not in swarm's routing mesh.
-
-The durable consumer `edge-project-sans` rebuilds the project-slug projection from qits-events at
-every start (`ProjectSansBootstrap`, retried after `qits.edge.catchup.retry`), and it is
-deliberately not part of readiness: holding the whole edge down would refuse every request over a
-projection that decides two spellings out of four. It catches up
-in the background and, once it reaches the head, requests one reconcile — which closes the boot race
-where the certificate manager's own startup reconcile runs before any slug is known.
-
-That set is a **routing** input as well as a certificate one, though, so being outside the barrier
-is not being outside the problem. While it is behind, a name whose reading could still change once
-more slugs arrive — a would-be project door, a would-be four-label name, the short spelling of
-either — is answered `503 Retry-After: 1` instead of a 404 that would name the wrong host. Nothing
-else is: a configured vhost, a published host, the apex and an environment's own door never consult
-the set, and `edge_project` is persisted, so a restarted edge whose rows survived serves normally
-throughout. The window is a genuinely behind projection — a wiped database, or a first boot.
-
-**The platform's own labels on the platform's own project are the exception** (qits-1403):
-`<label>.qits.<domain>`, for a `PlatformApps` label, is that application in the default environment
-even while `qits` has not been read yet. On a fresh database `qits` is unknown until this consumer
-has read qits-projects' log through qits-events, and qits-events checks that read's token against
-keys from `idp.qits.<domain>` — so answering idp's name with the unknown-project 503 would be a boot
-that waits for itself. Only the env-less spelling is read this way (whether `qits` has environments
-is exactly what is not known yet), and every other name in an unread `qits` still waits.
-
-**This is the only proxy tier there is.** There was a second one — `qits-gateway`, one per
-environment, demultiplexing services by PATH inside its tier — and it is gone: every service is
-reached on a name of its own now, so a per-environment hop would have been a second address for
-something that already has one. What that repository knew came here with it, and the two places it
-shows are `EdgeCacheControl` (a port of its class, restored after the retirement dropped it) and
-the surefire split in `pom.xml` (its workaround for a WebSocket-after-restart harness bug).
-Historical mentions of it below are exactly that; nothing on the platform runs one.
-
-```
-                          ┌────────────────────────────────────────┐
-  client ──:8080──▶       │ qits-edge  (the only                   │
-  Host: registry.dev.…    │ published port on the host, and the    │
-                          │ only proxy tier)                       │
-                          │   Host name → service · idp · /q       │
-                          └──┬──────────────┬──────────────┬───────┘
-                             │ docker networks, nothing published
-       dev's registry        │  prod's registry            │  dev's ci, published
-        ┌────────────────────▼┐  ┌──────────▼─────────┐  ┌─▼──────────────────┐
-        │ dev-qits-artifacts  │  │ prod-qits-artifacts│  │ dev-qits-ci        │
-        │  :8080              │  │  :8080             │  │  :8080             │
-        └─────────────────────┘  └────────────────────┘  └────────────────────┘
-         platform app label, in code                      route table
-```
+`application.properties` turns its bus off (`%prod.qits.eventstream.enabled=false`) and its
+catch-up barrier down (`%prod.qits.edge.catchup.required=false`). Its router routes on the
+persisted `edge_project` rows. Outside `%prod` the project projection is read from qits-events.
 
 ## The routing model
 
@@ -341,98 +219,26 @@ What the door answers is:
 There is no gate on the door, because there is nothing behind it to gate: a session cookie and a
 machine token are both answered `404` like any other request.
 
-### The exposure class, and the listener in front of it
+### The listener in front of it
 
-One image runs as two edges (epic qits-1976) — three since qits-2304, the third being a second
-`private` one, *The overlay edge*. **`qits.edge.exposure`** (`QITS_EDGE_EXPOSURE`) is
-`public` — the default — or `private`, the second deployment behind the WireGuard tunnel. It decides
-which route table the edge accepts and serves: qits-deployments builds one per edge (epic qits-2174)
-from what each deployment declares, and a table named for the other edge is refused.
+`qits.edge.listen.allowed-local-cidrs` lists the local addresses a connection may arrive on.
+Empty accepts every connection; set, `EdgeListener` closes a connection outside them before
+routing. The loopback is always admitted.
 
-| deployment declares | public table | private table |
-| --- | --- | --- |
-| `public`, or nothing | served | — |
-| `private` | `withdrawn` | served |
-| `both` | served | served |
-
-**Navigation follows on its own**, because it is built from the table each edge serves. A deployment
-that changes class moves from one table to the other at the deployer's next build, and each edge
-serves the change the moment its new table is stored.
-
-**A withdrawal keeps the name, and nothing that routes** (qits-2061). The public table lists each
-private application's host and exposure under `withdrawn`. Neither is a vhost, a route, a host claim
-or a certificate SAN, and `EdgeRoutes.applicationHosts` does not list it. `/main-navigation` reads
-them, through `EdgeRoutes.withdrawnHosts` — see below — and so does one refusal:
-
-**A private deployment's name on the public edge is `421 Misdirected Request`** (qits-2223), not
-the 404 an unknown label gets. Since qits-2273 the public zone answers a private name with the
-tunnel address too (see [Host records in public DNS](#host-records-in-public-dns-qits-2273-qits-2292)),
-so a request only lands here on an OLD or FILTERED answer: a resolver that cached the wildcard's
-public address from before the record existed, or one whose DNS-rebind protection dropped the
-`100.x` answer and fell back. The name does exist — on the other edge — so the
-answer says so: plain text naming the private edge and `100.96.0.1`, no `Retry-After`, logged at
-INFO, and on HTTP/1.x `Connection: close` with the connection actually closed, so a keep-alive
-client's next request dials and resolves again rather than reusing a socket to the wrong edge
-(RFC 9110 §15.5.20: another connection may succeed). On HTTP/2 the status alone is sent and the
-connection kept — a connection header is malformed there, and the connection carries other
-streams. Only a public edge answers it, and only for a withdrawal whose declared exposure is
-`private`; a label nobody publishes or withdraws keeps the 404. `EdgeRouter.reach`, and so the
-tunnel DNS, is unchanged.
-
-**The platform app labels are public-edge code.** On a private edge `registry`
-and `idp` are ordinary unknown names — a 404 unless a private or `both` deployment publishes one —
-and the qits-1403 exception that answers them with no table does not apply: the private edge
-is off `qits-net` (qits-2174) and dials qits-events and idp by their wire aliases on `qits-private`
-(qits-2739, qits-2829), so it never waits for itself.
-
-**The listener allow-list.** `qits.edge.listen.allowed-local-cidrs` lists the LOCAL addresses a
-connection may arrive on — the interface it reached, not the caller. Empty, the default, accepts
-everything. Set, a connection outside every block is closed with nothing written back, by
-`EdgeListener`: the first route on the router (`Integer.MIN_VALUE`), ahead of `/q`, the edge's
-catch-all and every WebSocket upgrade it splices. Quarkus exposes no connection handler, so this is
-the earliest hook there is: the TLS handshake and the request head have been read, nothing else has.
-`127.0.0.0/8` and `::1` are always admitted, because the deployer's health check is `curl
-http://localhost…` inside the container, and an IPv4-mapped address (`::ffff:100.96.0.2`) is read
-as its IPv4 address. A refusal is logged at DEBUG. The private edge states
-`100.96.0.0/24,10.231.0.0/20` — the tunnel and the `qits-private` overlay, the only two networks this
-edge sits on (qits-2174) — which is what keeps anything else from walking in. The overlay edge has
-no tunnel and states `10.231.0.0/20` alone.
-
-**The peer log.** On a private edge every request this process answers or proxies writes one INFO
-line on the logger `eu.wohlben.qits.edge.peer`:
-
-    peer=proof-workspace ip=100.96.0.2 method=GET host=ci.dev.acme.example.com path=/ci/api/runs status=200
-
-`peer` is the name a tunnel address is configured under (see *The private edge* below), `overlay`
-for a remote inside `qits.edge.peer-log.overlay-cidr`, and `unknown` otherwise. The address is the
-socket's, never `X-Forwarded-For`, which the edge documents as untrusted. Values off the wire are
-percent-encoded where they could end the line or forge a field. A public edge writes none.
-
-**The forwarding guard.** On a private edge with a tunnel the readiness check `edge forwarding guard`
-reads `/proc/sys/net/ipv4/ip_forward`: anything but `0` is DOWN with the reason, because the tunnel
-must never route a peer onward. A file that cannot be read is UP with a note. A public edge reports
-UP without checking, and so does the overlay edge (qits-2304): it is private but terminates no
-tunnel (`qits.edge.wireguard.enabled=false`), declares no `sysctls`, and its inherited
-`ip_forward=1` is every other `qits-private` container's.
-
-### The client address: what each edge can see (qits-2797)
+### The client address: what the edge can see (qits-2797)
 
 **The public edge does not know who is calling.** It publishes with `publish_mode: ingress`, and the
 swarm routing mesh SNATs every connection onto the ingress network's gateway: the socket's peer is
 `10.0.0.2` for every client on the internet, the platform's own callers included. `X-Forwarded-For`
 does not fill the gap. The edge sets it only when it is absent, so it is whatever the client chose
-to send. Every diagnostic line therefore says exactly that (`ClientAddress`):
-
-    answered 421 (misdirected to this edge): GET /x on githost.qits.example via HTTP/2, …; peer 10.0.0.2 (swarm ingress, not the client), x-forwarded-for 203.0.113.7 (client-supplied); …
-
-An upstream-pool lease's `client` is labelled the same way: `203.0.113.7 (x-forwarded-for,
+to send. Every diagnostic line therefore says exactly that (`ClientAddress`). An upstream-pool
+lease's `client` is labelled so: `203.0.113.7 (x-forwarded-for,
 client-supplied)`, or `10.0.0.2 (swarm ingress, not the client)`. A peer is labelled as the ingress
 when it is inside docker's default ingress network, `10.0.0.0/24`.
 
 **This is accepted, not an oversight** (decision on qits-2797, 2026-11-30). Nothing reads the
 address: no service trusts `X-Forwarded-For`, and nothing rate-limits or allow-lists by address. The
-public edge routes no application any more (qits-2737); what reaches it is scanners, 421s and the
-deployer's own pushes. The ways to see the real address all cost something that diagnostics do not
+public edge routes no application any more (qits-2737); what reaches it is scanners. The ways to see the real address all cost something that diagnostics do not
 justify:
 
 - **Host-mode publishing** brings back stop-first: a public outage on every edge release.
@@ -441,338 +247,12 @@ justify:
   service outside the deploy model, and it needs a firewall rule so nobody outside can forge the
   header.
 
-**The real-address fix rides epic qits-2826**: the long-lived L4 holder planned there for the tunnel
-takes the public 443 too, with PROXY v2 to start-first edges. It is revisited when qits-2749
-(onboarding) needs per-address audit or limits.
+## The retired variants (qits-3261)
 
-**The private edge does know.**
-
-- **Tunnel peers** reach it with their real tunnel address, named in the peer log above.
-- **Their internet address** is logged once per change on `eu.wohlben.qits.edge.peer.endpoint`
-  (`PeerEndpoints`, every 10 s from the device's `get=1`, never per request and nothing at shutdown):
-
-      wireguard peer endpoint: ws-proof 100.96.0.10 at 203.0.113.7:51820 (was none)
-
-- **Endpoint export** (qits-3259). The same poller saves each peer's last known endpoint to
-  `qits.edge.wireguard.endpoints-file`, `/work/.wireguard/endpoints.json` on the WireGuard volume
-  `qits-edge-private-wireguard`, beside `private.key`. The qits-3259 gateway mounts that volume
-  read-only at `/import/edge-wireguard`, copies the key and this file once, and starts the
-  handshakes from the saved endpoints. The format is fixed:
-
-      {"peers":[{"publicKey":"<base64>","endpoint":"<ip:port>"}],"savedAt":"<ISO-8601>"}
-
-  `publicKey` is the peer's WireGuard public key in standard base64 (44 characters), as
-  qits-network-access spells it. `endpoint` is what wireguard-go reports: `ip:port`, or
-  `[ip6]:port` for IPv6. Peers are sorted by `publicKey`, each key at most once. `savedAt` is the
-  UTC instant of the write (`2026-12-06T10:00:00Z`). The file is written only when the content
-  changes: to `endpoints.json.tmp` in the same directory, then moved over the old file, so a reader
-  sees the old file or the new one, never half of one. It holds the last endpoint KNOWN per peer: a
-  peer that has not handshaken since a restart keeps the endpoint the previous task saved, and a
-  peer is dropped once the served peer set (`LivePeers`) is known and no longer names it. A reader
-  should ignore unknown fields and treat a missing or unreadable file as "no endpoints".
-
-- **Containers on `qits-private`** that dial an edge's VIP are SNATed by swarm's VIP load balancer
-  too. Both `qits-edge-private` and `qits-edge-overlay` log them as one address (`10.231.0.26`,
-  `peer=overlay`). Dialled at the task address, the real container address shows. They are platform
-  services identified by bearer or workload certificate, and `endpoint_mode: dnsrr` would cost the
-  resolver VIP and the overlay edge's start-first hand-over, so this stays as it is.
-
-## The private edge
-
-`qits-edge-private` is a second application from this same image and release:
-`.config/qits/deployments.yml` says `variants: private`, and `.config/qits/deployments.private.yml`
-declares it — `exposure: private`, its own databases, its own `private:wireguard` volume, the public
-edge's `qits-edge-letsencrypt` **read-write** (qits-2784: it renews onto it once it is the writer, see
-[Two writers](#two-writers-qits-2784)), and `inherit_settings:` read from qits-edge's own settings.
-
-### The private edge behind the gateway (qits-3259 T4.2)
-
-Since edge release 2, **qits-gateway holds UDP 47812 and terminates WireGuard**. It forwards a peer's
-`100.96.0.1:80/443` to this edge's VIP, and a peer's DNS to `<env>-qits-dns:5300`, or to this edge's
-tunnel view on 5300 while that alias does not resolve. So the private edge:
-
-- brings up no `wg0`: `qits.edge.wireguard.enabled=false`, and `docker/entrypoint.sh` never passes
-  `--wireguard` to `qits-edge-init`. No device, no UAPI, no peers, no endpoint export;
-- declares no `publishes`, `publish_mode`, `cap_add` or `sysctls`, and updates **start-first** with
-  the 9m30s drain and a 10m `stop_grace_period`, as the overlay edge does;
-- admits connections on `10.231.0.0/20` alone;
-- answers a routed name on the tunnel view with the configured `qits.edge.wireguard.address`
-  (`100.96.0.1`), never a local address, and still forwards names outside the zone there;
-- no longer publishes `PrivateEdgeAnnounced` (the announcer is gated on the tunnel switch);
-  qits-network-access prefers the gateway's row anyway;
-- dials qits-certificates and qits-observability by wire alias: their public names resolve to
-  `100.96.0.1`, which is the gateway now, not this edge.
-
-The deployer never drops a capability or sysctl a live service holds, so the first deploy of this
-release leaves `NET_ADMIN` and the three forwarding=0 pairs on the service, with a WARN. They do
-nothing: the edge runs as uid 1001 with no capability.
-
-**The way back**, should the gateway fail. The key stays on `qits-edge-private-wireguard`, and the
-image still ships `wireguard-go` and `qits-edge-init --wireguard` (they leave in qits-3261).
-
-1. Deploy the qits-edge release before edge release 2 (`POST
-   /deployments/api/events/software-released`, `qits:system`). It declares the publish, `NET_ADMIN`
-   and stop-first again and brings `wg0` up with the same key. The deployer leaves the port out
-   while qits-gateway holds it.
-2. Deploy qits-gateway at its standby release (no publish, no `takes_over_publishes_from`). The
-   deployer gives 47812/udp back to qits-edge-private and adds it on the update it queues at once.
-
-**`qits-private` alone, not `qits-net` too** (owner ruling, epic qits-2174): nothing private and
-nothing a private service uses sits on `qits-net`. `qits-private` is an attachable overlay without
-`--internal`, so egress still works through `docker_gwbridge`; idp and qits-events are dialled by
-their `<env>-qits-<app>:8080` aliases on `qits-private` (qits-2829, qits-2739) and qits-observability
-by its PUBLIC name (see `PrivateVariantConfigSource` below), and this application's own databases live on the
-private Postgres, `qits-oci-postgresql-private`, moved there by qits-deployments when the exposure
-changed (qits-2175).
-
-**No settings: `QITS_VARIANT=private` is the whole configuration.** qits-deployments puts that
-variable in a variant's container and in nothing else, and `PrivateVariantConfigSource` — a
-MicroProfile `ConfigSource` registered in `META-INF/services`, ordinal 275 — derives everything from
-it. Above `application.properties` (250, including any `%prod` line there) and below environment
-variables (300), so one value can still be overridden by hand. It reads the variable at every call,
-never at build or static-init time, so the native image cannot bake the build's (absent) value in.
-Without the variable it is empty and the edge is the public one, unchanged.
-
-| key | private value |
-| --- | --- |
-| `qits.edge.exposure` | `private` |
-| `qits.eventstream.enabled` / `qits.edge.catchup.required` | `true` / `true` — it reads qits-events, which `application.properties` turns off for the public edge (qits-2773) |
-| `qits.edge.wireguard.enabled` | `false` — qits-gateway holds the tunnel (qits-3259 T4.2) |
-| `qits.edge.dns.enabled` | `true` |
-| `qits.edge.dns.overlay-cidr` | `10.231.0.0/20` — the tunnel DNS responder answers on `qits-private` too |
-| `qits.edge.dns.tunnel-view-port` | `5300` — the tunnel-view socket on `0.0.0.0` (qits-3259), see below |
-| `qits.edge.listen.allowed-local-cidrs` | `10.231.0.0/20` |
-| `qits.edge.dns.service-alias` | `<env>-qits-edge-private` — a routed name on the overlay answers the VIP, since the edge updates start-first |
-| `qits.edge.acme.enabled` | not set: `application.properties`' `%prod` true stands, and it orders while it is the writer (qits-2784) |
-| `qits.edge.idp.dial-url` | `http://<env>-qits-idp:8080/idp` — idp by its wire alias on `qits-private` (qits-2829), which resolves while idp is `both` or private. Its public name would be the private edge itself once idp is private, and the private edge serves idp only with a route table, whose fetch needs an idp token: a cold start of both private edges would wait for itself |
-| `qits.events.url` | `http://<env>-qits-events:8080` — qits-events by its wire alias on `qits-private` (qits-2739), which resolves while qits-events is `both` or private. Its public name would be the private edge itself once qits-events is private |
-| `qits.observability.url` | `http://<env>-qits-observability:8080` — by wire alias since qits-3259 T4.2: the public name resolves to `100.96.0.1`, the gateway. `qits.telemetry.endpoint` derives from this key and carries the `qits` oidc client's bearer (qits-2188) |
-| `qits.edge.routes.url` | `http://<env>-qits-deployments:8080` — where it fetches its route table at start; both are on `qits-private` (qits-2174, see *The pushed route table*) |
-| `qits.trust.enabled` / `qits.workload-certificate.enabled` | `true` / `true` — qits-trust-core's anchors poller and workload certificate, which `application.properties` turns off for the public edge: it sits on `qits-net`, where the private qits-certificates is out of reach (qits-2816) |
-| `quarkus.http.port` / `quarkus.http.ssl-port` | `80` / `443` — a peer dials `https://<app>.qits.<domain>` with no port |
-| `quarkus.tls.key-store.pem.acme.cert` / `.key` | `/work/.letsencrypt/current/lets-encrypt.crt` / `.key` |
-| `quarkus.tls.reload-period` | `1m` — follows the public edge's renewals |
-| `qits.trust.anchors-url` / `qits.workload-certificate.url` | `http://<env>-qits-certificates:8080/certificates/api/…` — by wire alias, as on the overlay edge (qits-3259 T4.2) |
-
-The TLS keys are the public edge's own deployment settings (`QUARKUS_TLS_KEY_STORE_PEM_ACME_CERT`,
-`…_KEY`, `QUARKUS_TLS_RELOAD_PERIOD`) in dotted form: the default TLS configuration's PEM pair named
-`acme`, which the HTTP server uses because it names no `quarkus.http.tls-configuration-name`.
-
-*The rest of this section describes the tunnel as this edge held it until edge release 2. The code
-stays until qits-3261 and is the way back; qits-gateway holds the tunnel now (see above).*
-
-**Addresses.** The tunnel is `100.96.0.0/24`; the edge is `100.96.0.1/24` on `wg0`, MTU 1380; the
-proof peer is `100.96.0.2`. WireGuard listens on UDP **47812**, host mode on `0.0.0.0`. The tunnel
-DNS responder answers on `100.96.0.1:53` (UDP and TCP) for the zone `qits.edge.domain`: a name this
-edge routes gets `100.96.0.1`, every other in-zone name the public edge's address — the zone apex's
-A record, looked up through the container's resolver at start and every five minutes
-(`qits.edge.dns.public-address` overrides it), and SERVFAIL while none is known. Private upstreams
-are reached on `qits-private`, `10.231.0.0/20`.
-
-**A name outside the zone is forwarded on the tunnel** (qits-2262). A WireGuard phone app sets one
-`DNS = 100.96.0.1` for the whole device — there is no split DNS — so the tunnel socket passes any
-other name to the container's own resolver, the `nameserver` lines of `/etc/resolv.conf`
-(`qits.edge.dns.upstream`, a comma list of `address[:port]`, overrides them), and relays the
-upstream's message as it came: its records, flags and rcode, NXDOMAIN included, under the client's
-id. UDP is forwarded over UDP and TCP over TCP. An upstream that fails, or does not answer within
-`qits.edge.dns.upstream-timeout` (`2s`), is SERVFAIL; one that is this responder's own socket is
-never used. Forwarding does not wait for the routes view: an outside name owes nothing to it, and a
-peer keeps the internet while the edge catches up. With no usable upstream such names are REFUSED,
-logged as a WARN at start. The start line says which:
-
-    … ttl 30s; other names on the tunnel forwarded to /127.0.0.11:53
-
-A workspace that names `100.96.0.1` first now gets its outside names answered here too, rather than
-by its next resolver.
-
-**The responder answers the overlay too** (qits-1991). A host container on `qits-private` — a
-DIRECT admin workspace — names the private edge's swarm VIP there as its first `--dns` (until
-qits-deployments names the overlay edge's instead, see *The overlay edge*), and
-`100.96.0.1` is not on that network. So `qits.edge.dns.overlay-cidr` (`10.231.0.0/20` on the
-private edge, unset and inert on the public one) makes `TunnelDns` read this container's IPv4
-addresses at start and bind one more UDP and TCP socket on port 53 for each address inside the
-block — the edge's task address on the overlay — beside the tunnel's:
-
-    tunnel DNS responder on 100.96.0.1:53 and overlay 10.231.0.5:53 (UDP and TCP): zone …
-
-One socket per address rather than `0.0.0.0`, because netty reads no `IP_PKTINFO`: a UDP socket on
-the wildcard cannot say which address a datagram was sent to, and a private name would be answered
-with the tunnel's `100.96.0.1`, which the overlay cannot route. Bound to one address, a routed name
-is answered with that address, the one the caller asked. The rules are otherwise the tunnel's — but
-a name outside the zone is REFUSED, never forwarded, which sends docker's embedded resolver on to
-the container's next `--dns`. The addresses are read once: swarm attaches a task's networks before the entrypoint,
-and a task's address changes only with the task. An address that cannot be bound is an ERROR and is
-skipped, a block with none of this container's addresses a WARN; either way the tunnel is served.
-
-**The tunnel view on 5300** (qits-3259). With `qits.edge.dns.tunnel-view-port` set (`5300` on the
-private edge, unset elsewhere), one more UDP and TCP socket on `qits.edge.dns.tunnel-view-bind`
-(`0.0.0.0`) answers as the tunnel socket does — names outside the zone forwarded, unrouted in-zone
-names the public address, SERVFAIL until the routes view is ready — but a routed name gets the
-configured tunnel address, `qits.edge.wireguard.address` without its prefix (`100.96.0.1`), whatever
-address the query came in on. The qits-3259 gateway forwards a peer's `100.96.0.1:53` to
-`<env>-qits-edge-private:5300` while `<env>-qits-dns:5300` does not resolve. The wildcard is safe
-here because the answer does not depend on the address asked. A socket that cannot bind is an ERROR;
-the other sockets are served regardless.
-
-    tunnel-view DNS socket on 0.0.0.0:5300 (UDP and TCP): routed names answer 100.96.0.1
-
-**Forward mode** (qits-3256). `qits.edge.dns.forward-to` (`QITS_EDGE_DNS_FORWARD_TO`), a
-`host:port`, makes this edge a relay to qits-dns. Every socket — tunnel and overlay, UDP and TCP —
-then passes every standard query, the zone's included, to what `host` resolves to through the
-container's resolver. The name is looked up again every 5 s; a failed lookup keeps the address known
-before. The relay is the forwarder above: the answer comes back as the upstream sent it, under the
-client's id. No address yet, or no answer within `qits.edge.dns.upstream-timeout` (`2s`), is
-SERVFAIL. The routes view is not waited for. A malformed query or another opcode is still answered
-here. An address that is one of this responder's own sockets is never used. The cutovers set it to
-`<env>-qits-dns:5300` on the private edge and `<env>-qits-dns:53` on the overlay edge. Unset, the
-default, the edge answers itself as described above. A variant has no settings of its own, so each
-reads a qits-edge setting of its own name, declared in `inherit_settings:`, and
-`PrivateVariantConfigSource` turns it into `qits.edge.dns.forward-to`:
-`QITS_EDGE_PRIVATE_DNS_FORWARD_TO` (deployments.private.yml) and `QITS_EDGE_OVERLAY_DNS_FORWARD_TO`
-(deployments.overlay.yml). Empty is off. The deployer refuses a variant whose inherited key qits-edge
-holds no row for, so both rows must exist, empty, before a release with these files deploys. The
-start line says which:
-
-    … ttl 30s; other names on the tunnel relayed too: every query goes to dev-qits-dns:5300 (forward mode)
-
-**Root brings up `wg0`, and nothing else runs as root.** The image starts as root and
-`docker/entrypoint.sh` hands every start to `qits-edge-init` (`docker/edge-init`, Go, built in the
-Dockerfile's `wireguard` stage beside wireguard-go `0.0.20250522`). With `QITS_VARIANT=private` it
-runs `qits-edge-init --wireguard`, which:
-
-1. refuses to start (exit 1, the reason on stderr) unless `/proc/sys/net/ipv4/ip_forward` is `0` —
-   the tunnel must never route a peer onward;
-2. creates `/dev/net/tun` (`c 10 200`; swarm services have no `--device`);
-3. creates the UAPI socket `/var/run/wireguard/wg0.sock`, already `1001:0` and mode 0600;
-4. starts `wireguard-go wg0` on that socket (handed over by `WG_UAPI_FD`), which daemonises and
-   stays root, holding the TUN, and waits up to 10 s for `wg0`;
-5. gives `wg0` its address (`QITS_EDGE_WIREGUARD_ADDRESS`, default `100.96.0.1/24`), MTU
-   (`QITS_EDGE_WIREGUARD_MTU`, default `1380`) and IFF_UP by ioctl;
-6. chowns `/work/.wireguard` to `1001:0`, and after 500 ms requires `wg0` to still exist and the
-   socket to answer `get=1` with `errno=0`.
-
-The socket is made before wireguard-go starts, never changed after: wireguard-go's foreground
-process watches its socket and shuts down, silently, on any attribute change — a later chown took
-`wg0` down on about one start in seven (qits-3030).
-
-Then, on either edge, it drops to uid 1001, gid 0, no supplementary groups — and so no capabilities
-— and execs the edge with the image's historical flags. The public edge therefore runs exactly as it
-did under `USER 1001`. The private edge needs root only for the device: everything after it is the
-UAPI socket, which uid 1001 now owns.
-
-**The edge configures `wg0` itself** (`WireguardDevice`). Its private key is
-`qits.edge.wireguard.key-file` (`/work/.wireguard/private.key`, on the private volume), generated on
-first start (X25519, base64 of the raw 32 bytes, mode 0600) and never overwritten; the public key a
-peer configures is logged at INFO as `wireguard public key: <base64>` on every start. At start it
-sends one UAPI `set=1` — the key, the listen port and `replace_peers=true`, with no peers — and
-readiness (`edge wireguard device`) is DOWN until that is answered `errno=0`, while the peers have
-not been given to the device (`peers not caught up`, or the failure of the last operation), and
-whenever `get=1` does not answer, reports another listen port, or `wg0` is not up.
-
-**The peers come from qits-network-access** (epic qits-1977). It publishes `PeerRegistered` and
-`PeerRevoked`; `PeerEventsSubscriber` (consumer `edge-wireguard-peers`, replayed from the epoch,
-frames of this edge's own `QITS_ENVIRONMENT` only) keeps the newest frame per peer in
-`edge_wireguard_peer`, a revoke as a tombstone, so a replayed register can never revive a revoked
-peer. `LivePeers` catches that consumer up to the log head at start and then sends ONE full set
-(`replace_peers=true`) of the registered active peers plus any stated by hand in
-`qits.edge.wireguard.peers` (`name:base64PublicKey:tunnelIp`, comma separated, an operator
-override); after that every frame is one UAPI operation — `public_key` + `replace_allowed_ips` +
-its `/32` to add, `public_key` + `remove=true` to remove — logged at INFO as `wireguard peer added:
-<name> <tunnelIp>` / `wireguard peer removed: <name> <tunnelIp> (<reason>)`, never with a key. An
-operation that is not answered `errno=0` is a WARN and readiness DOWN, and the full set is resent
-every 30 s until it is taken. The peer log names a caller from the same live set. The public edge
-keeps the same rows and applies nothing. The static-peers file of qits-1976 is gone.
-
-**The edge announces itself.** Once `wg0` took its startup set and the tunnel DNS knows the public
-address, `PrivateEdgeAnnouncer` publishes `PrivateEdgeAnnounced` — `application`
-(`QITS_APPLICATION`), `publicKey`, `publicAddress`, `listenPort`, `tunnelAddress`, `tunnelCidr`,
-`dnsAddress`, `mtu`, `domain` — and again whenever the public address, looked up every five minutes,
-changes. qits-network-access builds every peer's config from it. The address and MTU are
-`qits.edge.wireguard.address` (`QITS_EDGE_WIREGUARD_ADDRESS`, `100.96.0.1/24`) and
-`qits.edge.wireguard.mtu` (`QITS_EDGE_WIREGUARD_MTU`, `1380`), the same variables and defaults the
-init helper gives `wg0`; `WireguardDefaultsTest` holds the two sets of defaults equal. The outcome
-is one INFO line, `private edge announced: key <publicKey> at <publicAddress>:<port>`, once the bus
-took the event; while it cannot announce, one line per change of reason says what is missing (no
-usable settings, no key yet, no public address yet). Publishing is the edge's only write to
-qits-events, and it needs `EventEnvelope` and `CanonicalJson$QitsEventMixin` in
-`EventWireReflection`: without them the native binary cannot serialize the PUT body, and the library
-reports that only at DEBUG while the outbox retries it forever (qits-edge-private 2026.1110.173435).
-**Only an edge with a tunnel announces**: the gate is `qits.edge.wireguard.enabled`, so the overlay
-edge — private, no tunnel — never publishes `PrivateEdgeAnnounced`, whatever it is told, and says
-`private edge not announced yet: wireguard is off` once (qits-2304).
-
-## The overlay edge
-
-`qits-edge-overlay` (qits-2304) is the third application from this image and release:
-`.config/qits/deployments.yml` says `variants: private, overlay`, and
-`.config/qits/deployments.overlay.yml` declares it — `exposure: private`, its own databases
-(`qits_edge_overlay`, `qits_edge_overlay_eventstream`) and idp client, the public edge's
-`qits-edge-letsencrypt` read-only (it never writes: ACME and host records are off), and nothing published, no capability, no sysctl and no
-`update_order`, so **start-first**.
-
-**Three edges, three jobs.**
-
-| edge | serves | update |
-| --- | --- | --- |
-| `qits-edge` | the public internet, on the node's published ports; the `public` table | start-first (ingress) |
-| `qits-edge-private` | WireGuard peers on `100.96.0.1` — DNS, HTTP, forwarding of outside names — and its own `qits-private` sockets; the `private` table | stop-first (host-mode UDP port) |
-| `qits-edge-overlay` | containers on `qits-private` — DNS and HTTP on its overlay address and VIP; the `private` table | start-first |
-
-**Why it exists.** The private edge used to be the overlay clients' only private-aware resolver, and
-it must update stop-first: every redeploy left them for 90-180 s with no resolver that knew a private
-name, so docker's embedded resolver fell through to public DNS, which answers a private name with
-`100.96.0.1` — unroutable on the overlay. The overlay edge holds no host port, so its successor starts
-while its predecessor still answers, and the overlay never goes without. qits-edge-private is
-unchanged: it keeps its tunnel and its own overlay sockets, and **tunnel peers keep using it** — the
-overlay edge has no `wg0`, no `100.96.0.1`, and announces nothing.
-
-**Which clients use which.** A `private` service's container gets the private edge's VIP as its first
-`--dns` from qits-deployments today (qits-2117); moving that to the overlay edge's VIP is the
-deployer's half of qits-2304. HTTP to a private name follows the DNS answer, so a container whose
-first resolver is the overlay edge is also served by it.
-
-**`QITS_VARIANT=overlay` is the whole configuration.** `PrivateVariantConfigSource` answers per
-variant; the overlay's values are the private table above but for these:
-
-| key | overlay value |
-| --- | --- |
-| `qits.edge.wireguard.enabled` | `false` — no `wg0`, no UAPI, no announcement, no forwarding guard |
-| `qits.edge.wireguard.listen-port` | not stated: nothing listens |
-| `qits.edge.listen.allowed-local-cidrs` | `10.231.0.0/20` — the overlay alone |
-| `quarkus.shutdown.timeout` | not stated: `application.properties`' 9m30s stands, start-first makes a long drain free; `stop_grace_period: 10m` covers it and the 10s linger |
-| `qits.edge.dns.service-alias` | `<env>-<QITS_APPLICATION>`, `dev-qits-edge-overlay` — its own wire alias, see below |
-| `qits.trust.anchors-url` / `qits.workload-certificate.url` | `http://<env>-qits-certificates:8080/certificates/api/anchors` / `…/workload-certificates` — qits-certificates by its wire alias (qits-2816). This edge is the resolver every container on `qits-private` asks, so the public name resolves for it through public DNS to `100.96.0.1`, the tunnel address, which only qits-edge-private holds. Every other private host it dials goes by alias too (`qits.edge.routes.url`), and so do idp and qits-events (qits-2829, qits-2739); qits-observability is public |
-
-The entrypoint brings `wg0` up for `private` alone, so `overlay` starts as the public edge does.
-
-**DNS on the overlay alone.** With wireguard off `TunnelDns` binds no tunnel socket: the overlay
-addresses (`qits.edge.dns.overlay-cidr`) are bound and decide alone — none bound, nothing runs, said
-at ERROR. The answers are the overlay sockets' everywhere: a name outside the zone REFUSED (never
-forwarded), an unrouted in-zone name the public address, SERVFAIL until the routes view is ready.
-
-    overlay DNS responder on 10.231.0.7:53 (UDP and TCP), no tunnel: zone …, routed names the VIP of dev-qits-edge-overlay, looked up, …
-
-**A routed name is the service VIP, not the task.** Start-first replaces the task a caller asked
-while the caller still holds its answer; the service's VIP on `qits-private` outlives every task and
-swarm balances it onto whichever one serves. So the overlay edge resolves its own wire alias
-(`qits.edge.dns.service-alias`) through its container's resolver at start and every five minutes, off
-the event loop, and answers a routed name with that address — only an IPv4 address inside
-`10.231.0.0/20` is accepted, a failed lookup keeps the last one, and until one is known the address
-the query arrived on is the answer, as before. qits-edge-private states no alias and keeps answering
-its task address on the overlay and `100.96.0.1` on the tunnel.
-
-### Host records in public DNS: qits-dns writes them (qits-3256 D3)
-
-The edge no longer writes the public zone's address records. `HostRecords`, the Hetzner address
-records client, the tunnel-address projection (`PrivateEdgeAddressSubscriber`) and the settings
-`QITS_EDGE_DNS_NODE_ADDRESS` and `QITS_EDGE_DNS_RECORDS_ENABLED` are gone: qits-dns writes `node`,
-the apex, every public host and every private host. The edge's Hetzner route (`HetznerAccess`,
-qits-egress' `hetzner` grant) stays for the certificate's DNS-01 TXT records while ordering is on
-(qits-3257). The table `edge_private_edge_address` stays in the database, unused, so a release
-before this one can still run on it.
-
-A cold boot: the bootstrap's seed edge wrote `registry.qits` and the apex itself. From this
-release on it does not, so a bootstrap must seed qits-dns first (qits-3256 D6).
+The private edge (`qits-edge-private`, WireGuard and the tunnel DNS) and the overlay edge
+(`qits-edge-overlay`) are retired. qits-gateway terminates WireGuard and qits-dns answers the
+platform's names. Their code, the ACME ordering and the route table fetch are gone from this
+repository.
 
 ## What it does not do — the non-goals, on purpose
 
@@ -875,8 +355,7 @@ release on it does not, so a bootstrap must seed qits-dns first (qits-3256 D6).
   No `apiDocs`, no `slots` entry. A missing, refused or uncheckable credential is never an error
   status: the private entries are left out and the answer is the anonymous document, byte for byte
   — private names are not advertised to the internet. Public and `both` entries never carry
-  `exposure`. With nothing withdrawn there is no credential check at all. The private edge's own
-  document is unchanged: what it withdraws is public, already listed by the public edge.
+  `exposure`. With nothing withdrawn there is no credential check at all.
 - **Keeps upstream sockets honest.** Every upstream connection has `SO_KEEPALIVE` on and the
   kernel's keepalive timers set to probe after 60 s of silence, every 10 s, and give up after 3
   (`UpstreamKeepAlive`). An SSE stream whose upstream task swarm redeployed away gets no FIN and no
@@ -920,8 +399,7 @@ release on it does not, so a bootstrap must seed qits-dns first (qits-3256 D6).
   alias, the bare domain). On any other name `/q/*` is an ordinary path: an app's vhost proxies it
   to the app behind the gate, a name nothing routes answers `404`. An app's name never reports the
   edge's health — it did until qits-2222, and a stopped app read healthy. Readiness
-  reports the served route table's version (`route-table`, or `none`) and is DOWN only while no
-  table is served on the private edge — see *Startup serves the cached table*.
+  reports the served route table's version (`route-table`, or `none`).
 
 ### A loopback page's socket: the bearer rides the subprotocol offer
 
@@ -990,12 +468,8 @@ take it out of the ingress balancer, so nothing new reaches it. What happens to 
   waited the full 9m30s. `DrainCount` settles both: as a proxy interceptor when a response send
   fails, and from the splice when the inbound socket closes.
 - **Transfers finish.** Ordinary requests drain for up to `quarkus.shutdown.timeout=9m30s`, inside
-  the `stop_grace_period: 10m` that `.config/qits/deployments.yml` hands the deployer. Keep the two
-  in step: a timeout at or over the grace is SIGKILL mid-transfer. **That is the public edge's
-  budget.** The private edge updates stop-first, so nothing serves its names while it drains: it
-  drains for `30s` at most (`PrivateVariantConfigSource`) inside a `stop_grace_period: 1m`, and a
-  longer transfer through it is cut by a redeploy — accepted, against the 9m51s outage a stuck
-  drain cost (qits-2223).
+  a `stop_grace_period` of 10m. Keep the two in step: a timeout at or over the grace is SIGKILL
+  mid-transfer.
 - **Then it lingers.** After the drain the process waits `qits.edge.shutdown.linger=10s` before
   exiting (`ShutdownLinger`): a response Quarkus calls complete may still sit in the kernel's send
   buffer, and exiting at once lets swarm tear down the network namespace under it — a 201 MB jar
@@ -1016,18 +490,11 @@ a file.
 | `qits.edge.environments` | `QITS_EDGE_ENVIRONMENTS` | `prod` | The routable environment names, comma separated |
 | `qits.edge.default-environment` | `QITS_EDGE_DEFAULT_ENVIRONMENT` | `prod` | Where the apex and every unmatched host go. **Must be in the list** |
 | `qits.edge.apps.<app>.hosts.<env>` | `QITS_EDGE_APPS_<APP>_HOSTS_<ENV>` | — | A local process's or a suite's override of one **platform** label in one environment, `host` or `host:port`. It cannot add a label; a live deployment sets none |
-| `qits.edge.exposure` | `QITS_EDGE_EXPOSURE` | `public` | Which variant this edge is, and so which route table it accepts, `public` or `private` — see *The exposure class* |
-| `qits.edge.dns.tunnel-view-port` | `QITS_EDGE_DNS_TUNNEL_VIEW_PORT` | — (`5300` on the private variant) | The tunnel-view DNS socket (qits-3259): routed names answer the tunnel address — see *The private edge* |
-| `qits.edge.wireguard.endpoints-file` | `QITS_EDGE_WIREGUARD_ENDPOINTS_FILE` | `/work/.wireguard/endpoints.json` | Where the private edge saves each peer's last endpoint for the qits-3259 gateway — see *Endpoint export* |
-| `qits.edge.public.enabled` | `QITS_EDGE_PUBLIC_ENABLED` | `true`; `false` under `%prod`; `true` on the seed edge | Whether a `public` edge serves `PlatformApps` labels and a route table (qits-3262) — see *The public edge is stripped* |
-| `qits.edge.dns.forward-to` | `QITS_EDGE_DNS_FORWARD_TO` | — | Forward mode (qits-3256): a `host:port`; set, every DNS socket relays every query to it (looked up every 5 s, 2 s timeout, then SERVFAIL) — see *The private edge* |
-| — | `QITS_EDGE_PRIVATE_DNS_FORWARD_TO` | empty | A qits-edge setting the private variant inherits and turns into `qits.edge.dns.forward-to` (qits-3256); `off` or empty is off |
-| — | `QITS_EDGE_OVERLAY_DNS_FORWARD_TO` | empty | A qits-edge setting the overlay variant inherits and turns into `qits.edge.dns.forward-to` (qits-3256); `off` or empty is off |
+| `qits.edge.public.enabled` | `QITS_EDGE_PUBLIC_ENABLED` | `true`; `false` under `%prod` | Whether the edge serves `PlatformApps` labels and a route table (qits-3262) — see *The public edge is stripped* |
 | `qits.edge.listen.allowed-local-cidrs` | `QITS_EDGE_LISTEN_ALLOWED_LOCAL_CIDRS` | — (any) | Local addresses a connection may arrive on, as CIDR blocks; set, anything else is closed before routing and the loopback is always added |
-| `qits.edge.wireguard.peers` | `QITS_EDGE_WIREGUARD_PEERS` | — | Static peers, `name:base64PublicKey:tunnelIp` comma separated; names the caller in the private edge's peer log. A malformed entry is dropped with a WARN |
 | `qits.edge.peer-log.overlay-cidr` | `QITS_EDGE_PEER_LOG_OVERLAY_CIDR` | `10.231.0.0/20` | The `qits-private` overlay; a remote inside it is `peer=overlay` |
-| `qits.edge.catchup.required` | `QITS_EDGE_CATCHUP_REQUIRED` | `true`; `false` under `%prod`, `true` again for the variants and the seed edge | Runs the project and WireGuard-peer projections' startup catch-up to qits-events' head. Off on the deployed public edge, which reads no qits-events (qits-2773) |
-| `qits.eventstream.enabled` | `QITS_EVENTSTREAM_ENABLED` | `true`; `false` under `%prod`, `true` again for the variants and the seed edge | qits-eventstream's master switch. Off, the public edge has no subscriber, sweep, dial or outbox (qits-2773) |
+| `qits.edge.catchup.required` | `QITS_EDGE_CATCHUP_REQUIRED` | `true`; `false` under `%prod` | Runs the project projection's startup catch-up to qits-events' head (qits-2773) |
+| `qits.eventstream.enabled` | `QITS_EVENTSTREAM_ENABLED` | `true`; `false` under `%prod` | qits-eventstream's master switch. Off, the edge has no subscriber, sweep, dial or outbox (qits-2773) |
 | `qits.edge.catchup.retry` | `QITS_EDGE_CATCHUP_RETRY` | `PT1S` | Delay before retrying an incomplete, failed, or unavailable catch-up read |
 | `qits.edge.shutdown.linger` | `QITS_EDGE_SHUTDOWN_LINGER` | `10s` | How long the process stays alive after the HTTP drain so the kernel can send what the last responses queued; with `quarkus.shutdown.timeout` it must stay under the 10m stop grace (qits-1170) |
 | `qits.edge.idp.dial-url` | `QITS_EDGE_IDP_DIAL_URL` | `http://${QITS_ENVIRONMENT:dev}-qits-idp:8080/idp` | The address the edge dials. `/jwks`, `/token` and the two introspection paths are derived from it, never configured. It is never the issuer: the accepted `iss` is `https://idp.qits.<qits.edge.domain>` alone, derived in code and not configurable (qits-730). **Internal on purpose** (qits-1403, exception E1): `QITS_RESOURCE_IDP_URL` is not read any more, because the deployer makes it idp's public name — which this process serves — and the edge must not dial its own gate to check a token. Nothing injects `QITS_EDGE_IDP_DIAL_URL`. `QITS_IDP_DIAL_URL` is not read either (qits-540) |
@@ -1053,10 +520,10 @@ a file.
 | `quarkus.oidc-client.qits.auth-server-url` | — (follows `qits.edge.idp.dial-url`) | `qits.edge.idp.dial-url`'s own value | **The token this service PRESENTS** (qits-543/qits-1330): the named client `qits`'s own `qits:system` bearer, minted by client credentials from the same `idp:client` resource as the two rows above — one credential at idp, two consumers of it here. Dials the SAME address as every other call this process makes to idp, by reference rather than by a second literal: this is the one service that derives the issuer from the domain in code (`Idp#issuer`), and restating `https://idp.qits.<domain>` here would be refused outright by `EdgeChallengeTest#theShippedFileStatesNoIssuer`. No class of this source tree spends the token today; the qits-eventstream library's calls do, through `OidcClients.getClient("qits")` (qits-1328). Off under `%dev` and `%test` |
 | `quarkus.oidc-client.qits.client-id` / `.credentials.secret` | `QITS_RESOURCE_IDP_CLIENT_ID` / `QITS_RESOURCE_IDP_CLIENT_SECRET` | `dev-qits-edge` / — | The same pair `qits.edge.idp.client-id`/`-secret` read, reused rather than duplicated |
 | `qits.observability.url` | `QITS_OBSERVABILITY_URL` | `http://qits-observability:8080` | Where telemetry goes; `qits.telemetry.endpoint` (qits-telemetry-core, qits-2188) derives the OTLP endpoint from it, bearer attached |
-| `qits.events.url` | `QITS_EVENTS_URL` | `http://${QITS_ENVIRONMENT:dev}-qits-events:8080` | Where the seed edge's durable consumers read qits-events; the variants state their own address, and the deployed public edge reads none (qits-2773). **Pinned in this repository's `application.properties`** (qits-1403, exception E1), above the qits-eventstream jar's own default, which is qits-events' public name — through the edge, whose catch-up is what that name waits behind |
-| `qits.observability.url` (as shipped) | `QITS_OBSERVABILITY_URL` | `http://${QITS_ENVIRONMENT:dev}-qits-observability:8080` | The row above names the old bare default; the shipped one is the internal alias for the public edge — it has not left qits-net, so its own telemetry must not loop through its own listener (qits-1403, exception E1). The private variant overrides this same key to the public name instead (see "The private edge" above); either way `qits.telemetry.endpoint` follows it with a bearer attached |
+| `qits.events.url` | `QITS_EVENTS_URL` | `http://${QITS_ENVIRONMENT:dev}-qits-events:8080` | Where the durable consumer reads qits-events outside `%prod` (qits-2773). **Pinned in this repository's `application.properties`** (qits-1403, exception E1), above the qits-eventstream jar's own default, which is qits-events' public name — through the edge, whose catch-up is what that name waits behind |
+| `qits.observability.url` (as shipped) | `QITS_OBSERVABILITY_URL` | `http://${QITS_ENVIRONMENT:dev}-qits-observability:8080` | The row above names the old bare default; the shipped one is the internal alias for the public edge — it has not left qits-net, so its own telemetry must not loop through its own listener (qits-1403, exception E1). `qits.telemetry.endpoint` follows it with a bearer attached |
 | `qits.telemetry.endpoint` | — (derived) | `${qits.observability.url}/observability/api/otel` | qits-telemetry-core's own default, restated here unchanged: the module's three CDI exporters append `/v1/<signal>`. Not a second address to keep in step — only `qits.observability.url` above ever moves |
-| `qits.telemetry.bearer.enabled` / `.client` | — | `true` / `qits` | The exporters attach the named oidc client's (`qits`, configured above for qits-eventstream) current bearer to every export — on both variants, since the internal alias accepts an authenticated request as readily as an anonymous one |
+| `qits.telemetry.bearer.enabled` / `.client` | — | `true` / `qits` | The exporters attach the named oidc client's (`qits`, configured above for qits-eventstream) current bearer to every export |
 
 Six things fail **at startup** rather than per request, deliberately: an environment or application
 name that could not be a DNS label, a default that is not in the list, an application that shares an
@@ -1269,8 +736,7 @@ that looks like from the outside is a `docker push` that hangs rather than fails
 
 **The key set is read on the dial origin** (qits-2836). idp's discovery document names its public
 host in `jwks_uri`, whatever name it was asked on. The edge takes the path from it and the scheme,
-host and port from `qits.edge.idp.dial-url`, so the variant edges fetch the keys on idp's wire alias
-too. The accepted issuer stays the public one.
+host and port from `qits.edge.idp.dial-url`, so the keys are fetched on idp's wire alias. The accepted issuer stays the public one.
 
 **The last key set survives a restart** (qits-2829). Each successful JWKS fetch is stored whole in
 `edge_idp_key_set` (one row), and the boot loads it before the first request. So a restarted edge
@@ -1426,33 +892,6 @@ belongs to the receiver rather than to the deployment. `OtelLogConfigTest` pins 
 bearer settings and the four log keys so a changed Quarkus default cannot switch log export off with
 a green build.
 
-**The deployed public edge exports to itself, and the private edge pulls (qits-2774).** The public
-edge sits on `qits-net` for good, and a private qits-observability is out of its reach. So under
-`%prod` its exporter posts to its own loopback, `http://127.0.0.1:8080/edge-telemetry/v1/<signal>`,
-with no bearer. `EdgeTelemetryRoute` holds each batch as it came, in a buffer capped at
-`qits.edge.telemetry.buffer-bytes` (16 MiB); a full buffer drops the oldest batches and counts
-them. qits-edge-private polls `GET https://node.<domain>/edge-telemetry?epoch=&after=` every
-`qits.edge.telemetry.pull-interval` (5 s) with its own `qits:system` bearer. The route admits that
-client alone (`qits.edge.telemetry.puller`, `<env>-qits-edge-private`), because a pull deletes what
-it acknowledges, and forwards each batch unchanged to qits-observability (`EdgeTelemetryPull`). A pull
-acknowledges what the previous one forwarded; `epoch` names the public edge's process, so a
-restarted public edge is pulled from its first batch. What is lost: what the public edge holds
-when it restarts (at most one interval), and the oldest batches of a full buffer — the private
-edge logs that count. The overlay edge does not pull, and the seed edge exports directly as before.
-Both paths are in `suppress-application-uris`, so neither the export nor the pull makes a span.
-
-**Since qits-3262 nothing pulls.** The private variant no longer states
-`qits.edge.telemetry.pull-url`, because the stripped public edge serves nothing worth reading. The
-public edge's buffer and the pull code stay; setting the key turns the pull on again.
-
-**The bearer is why the private edge exports at all (qits-2188).** The public edge still dials the
-internal `qits.observability.url` alias below and never left qits-net, so an authenticated export
-costs it nothing extra; the private edge's `qits.observability.url` is qits-observability's public
-name (see "The private edge" above), which answers an anonymous POST with 401 same as any other
-peer's. Both variants read the identical `qits.telemetry.endpoint` key — only
-`qits.observability.url` underneath it moves — so there is one exporter configuration for both,
-not two.
-
 The SDK is **disabled under `%dev` and `%test`**: a clone-alone `./mvnw verify` has no receiver to
 reach, and an exporter retrying against an unresolvable name turns the suite into a wall of export
 failures. Telemetry is real in a deployment.
@@ -1480,229 +919,9 @@ Dropping is not refusing: the request is proxied exactly as any other, with the 
 whatever is downstream of it. Nothing else on this path is suppressed — logs and metrics for the
 same request still leave as they would for any other.
 
-### TLS: wildcard certificates through DNS-01
-
-The `acme/` module is the edge's ACME client. For the **stated domain** — `qits.edge.domain`, the
-same value the router reads every name against, never a key of ACME's own — it orders one SAN
-certificate whose names are **derived**, in four tiers, because a wildcard covers exactly one label:
-
-| tier | shape | reaches |
-| --- | --- | --- |
-| apex | `wohlben.eu`, `*.wohlben.eu` | `idp.wohlben.eu`, and nothing under it |
-| environment | `*.<env>.<domain>` | `ci.dev.wohlben.eu` |
-| project | `*.<slug>.<domain>` | `ci.acme.wohlben.eu` |
-| project × environment | `*.<slug>.<env>.<domain>` | `ci.acme.dev.wohlben.eu` |
-
-The third tier is now a name that **resolves and verifies and is not served**: `ci.acme.wohlben.eu`
-states no environment, so the routing model above answers it 404 with the explicit spelling. It stays
-on the certificate deliberately — the TLS handshake happens before that answer, and a name whose
-refusal arrives as a certificate error is a browser page nobody can read. It costs one SAN per
-project against the ceiling below.
-
-**The project tiers are fed by events, not by configuration.** qits-projects publishes
-`ProjectCreated` and `ProjectDeleted`; `ProjectLifecycleSubscriber` projects them into `edge_project`
-(a durable, replay-from-epoch consumer, tombstoned so a late create cannot
-resurrect a deleted project) and `EdgeProjects.slugs()` is what the name set is built from. A
-project created on Tuesday is on the certificate on Tuesday — which is what retired the older
-arrangement, where a project's host reached the certificate only if somebody remembered to add it to
-a bootstrap key.
-
-A create **requests** a reconcile rather than performing one: the request is debounced by
-`qits.edge.acme.reconcile-debounce` (30s), because epoch replay delivers every `ProjectCreated` ever
-published in one burst and an order per frame would spend Let's Encrypt's five duplicate
-certificates a week within seconds. A **delete orders nothing at all** — every name on the installed
-certificate still answers, so the surplus wildcard ages out at the next renewal.
-
-**`QITS_EDGE_ACME_ADDITIONAL_NAMES` remains, for names no tier describes:**
-
-```
-QITS_EDGE_ACME_ADDITIONAL_NAMES=status.acme,status.gizmo.wohlben.eu
-```
-
-Whole or relative to the domain; `status.acme` is `status.acme.<domain>`. It is a list of **names**
-and knows nothing about projects. The bootstrap owns the list (`QITS_ACME_EXTRA_SANS`) and checks it
-before the run, because the edge answers its challenges in this domain's own zone and one name
-outside it fails the whole order. Unset orders exactly the derived set; a name added reaches the
-certificate at the next order — the 12h reconcile, or a restart at once.
-
-**The ceiling is 100 names**, which Let's Encrypt refuses past rather than trims. `CertificateNames`
-caps first, by dropping whole **project** tiers — from the end of the slugs' sorted order, a project
-wholly on or wholly off, until the set fits — and the manager logs an `ERROR` naming every dropped
-slug on every reconcile while any are dropped. The arithmetic is `2 + E + P + P·E + A`, and the term
-that grows on its own is `P·E`: one project on a three-environment edge is four names, so a
-three-environment edge reaches the ceiling at its twenty-fourth project.
-
-It used to **refuse** there instead, which read as the cheaper failure and was the more expensive
-one: the refusal was raised while building the name set, which every reconcile does before it knows
-whether it has anything to order, so one project past the ceiling stopped **expiry renewals** too
-and the platform's only TLS terminator would have gone dark ninety days later with one log line per
-reconcile to say so. The apex, `*.<domain>`, the environment tiers and the additional names are
-never dropped — when they alone exceed 100 the derivation still throws, because that is a
-deployment to correct rather than a projection that grew. The manager still warns at 90.
-
-The manager writes short-lived `_acme-challenge` TXT values through Hetzner's Cloud API — through
-the qits-egress gateway on the deployed edge, directly on the seed edge (see below) — waits until
-both Cloudflare and Google public DNS-over-HTTPS resolvers observe them, and removes only the value
-it created. ACME account state and certificates persist on the TLS volume. Successful certificates
-are installed in immutable version directories and an atomic `current` symlink switch lets Quarkus'
-TLS registry reload them without restarting the edge.
-
-The same API path also writes every public name and the private hosts' `A` records (labelled
-`qits-exposure=public` / `private`), and that does not depend on `QITS_EDGE_ACME_ENABLED` — see
-[Host records in public DNS](#host-records-in-public-dns-qits-2273-qits-2292).
-
-`QITS_EDGE_ACME_ENABLED` and `QITS_EDGE_ACME_MODE` are the two keys that decide whether there is a
-certificate to own; the domain is not one of them any more. The image defaults them to `true` and
-`production` in the `prod` profile (qits-2009), and the TLS key store is an image default as well:
-the PEM pair `/work/.letsencrypt/current/lets-encrypt.crt` / `.key` that the manager installs, with
-a one-minute reload period. An installation states the ACME keys only to turn ACME off
-(`QITS_EDGE_ACME_ENABLED=false`) or to order from staging (`QITS_EDGE_ACME_MODE=staging`, worth it
-until the whole DNS path works); an environment variable overrides any of these defaults. Quarkus
-refuses to start when the PEM files cannot be read, so a variant without a certificate on that path
-must override the key store too. `deployments.yml` declares the same five values as
-`image_defaults:`, so the deployer retires any stored setting that merely restates one, once a
-deployment is ACTIVE; on 2026-11-10 that retired the five rows imported from qits-configuration,
-leaving `QITS_EDGE_ACME_EMAIL` and the Hetzner token as the edge's only settings — and the token has
-since moved to qits-egress (qits-2617, below). Change a default in `application.properties` and its
-`image_defaults` pair together. A non-expiring production certificate is never replaced by staging.
-Replicas use a database lease so only one of them can place an order or renew at a time.
-
-#### The certificate from qits-certificates (qits-3257 C1)
-
-The private edge takes the public certificate from qits-certificates (`PublicCertificateFetch`):
-`GET https://<env>-qits-certificates:8443/certificates/api/public-certificate`, with the `qits`
-client's bearer and `If-None-Match`, its server certificate checked against the platform anchors.
-At start every 1 s doubling to 30 s until an answer, then every 5 minutes. It installs the answer
-on `qits-edge-letsencrypt` under the ACME lease; every edge and every `tls: wildcard` service
-reloads it within a minute. Only the private edge fetches (`qits.edge.certificates.fetch-enabled`,
-set by `PrivateVariantConfigSource`), because only it mounts the volume read-write.
-
-It installs a Let's Encrypt certificate only, never the temporary platform-CA one. The answer must
-not be `temporary`, not `staging` in production mode, must chain to a root of the JDK's trust store,
-match its key, be valid now, carry `<domain>` and `*.<domain>` and nothing outside the domain, and
-expire later than what the volume holds (a missing or self-signed certificate is always replaced).
-
-Ordering stays, switched by `QITS_EDGE_ACME_ENABLED` (`qits.edge.acme.enabled`), which the private
-edge inherits from qits-edge's row. Before it orders, the edge installs qits-certificates'
-certificate, then asks `/status`: while qits-certificates answers `mode: writer`, the edge orders
-nothing. When qits-certificates is a follower or does not answer, the edge orders as before. So the
-live steps are safe in either order:
-
-1. Deploy this release, row `QITS_EDGE_ACME_ENABLED=true`. The edge still orders; qits-certificates
-   follows and serves the same certificate, so the fetch answers SAME. Rollback: the previous
-   release; nothing on the volume changed.
-2. qits-certificates becomes the writer. The edge stops ordering on its next pass and installs
-   what qits-certificates orders. Rollback: qits-certificates back to follower; the edge orders again
-   on its next pass, with no edge deploy.
-3. Row `QITS_EDGE_ACME_ENABLED=false`, deploy qits-edge-private. Rollback: the row back to `true`.
-
-A first certificate when qits-certificates is down: the volume's certificate stays served. On an
-empty volume the edge orders it itself while ordering is on; with ordering off it serves the
-bootstrap's placeholder until qits-certificates answers.
-
-#### Two writers (qits-2784)
-
-Two edges may write DNS and order the certificate: the public edge `qits-edge` and `qits-edge-private`.
-**Each writes only while qits-egress' alias resolves on its own network** (`HetznerAccess.writer()`,
-asked before any Hetzner call on every pass; the seed edge's direct mode always writes). On swarm an
-alias resolves only on the service's own networks, so the writer follows egress:
-
-| | egress public | egress private (qits-2745) |
-| --- | --- | --- |
-| `qits-edge` (qits-net) | **writes** | dormant, serves the volume |
-| `qits-edge-private` (qits-private) | dormant | **writes**, as `application:qits-edge-private` (`egress.private.yml`) |
-| `qits-edge-overlay` | never | never |
-
-- **One certificate, on the volume.** Both writers mount `qits-edge-letsencrypt` read-write and the
-  overlay edge read-only; every edge's TLS registry reloads it each minute. An order holds the
-  edge's database lease and then the **volume lease** `acme/lease` (`AcmeLease`, `CREATE_NEW`, a
-  stale one taken over by an atomic rename, 30 min), and reads the renewal decision again under it,
-  so an overlap orders once. The log line names the edge that installed the certificate.
-
-  New ids are UUIDv7: mint them with `eu.wohlben.qits.id.Ids.newId()` — `AcmeLease`'s lease owner,
-  `PemCertificateStore`'s generation dir and `TelemetryBuffer`'s epoch all do. `UUID.randomUUID()`
-  only for secrets, nonces or kept prefixes, under `@RandomUuid` (qits-2910).
-- **Kill switch.** `QITS_EDGE_ACME_ENABLED=false`; the private edge inherits qits-edge's row
-  (qits-3257 C1).
-
-#### Who holds the Hetzner token (qits-2617)
-
-Every Hetzner call — the DNS-01 TXT (`HetznerDnsChallengeProvider`) on `zones/<zone>/rrsets`, the
-only one since qits-3256 D3 — goes to
-`qits.edge.acme.hetzner-api-url` (`QITS_EDGE_ACME_HETZNER_API_URL`) with the bearer `HetznerAccess`
-decides per pass:
-
-| edge | base URL | bearer | who holds the Hetzner token |
-| --- | --- | --- | --- |
-| **deployed** writer — `qits-edge-private` while egress is private — **on a cold boot**, before it holds a workload certificate (below) | default `http://${QITS_ENVIRONMENT}-qits-egress:8081/hetzner/v1/` | the edge's own `qits` oidc-client access token, kept until a minute before it expires | qits-egress only: its secret setting `QITS_EGRESS_SECRET_HETZNER_DNS` |
-| **seed** edge of a bootstrap stack | `https://api.hetzner.cloud/v1/`, set by the stack | the Hetzner token from `QITS_EDGE_ACME_HETZNER_TOKEN_FILE=/run/secrets/qits-dns-hetzner-token` | the bootstrap's swarm secret |
-
-The gateway authenticates the edge from its bearer, strips it, injects the Hetzner token for the
-`hetzner` route and forwards `/hetzner/v1/zones/…` to `https://api.hetzner.cloud/v1/zones/…`. The
-grant is the writer's: `.config/qits/egress.private.yml` for `application:qits-edge-private`, route
-`hetzner`, target `https://api.hetzner.cloud`, secret `HETZNER_DNS`, inject `bearer`, methods `GET,
-POST, PUT, DELETE` — exactly the methods `HetznerApi` sends. A new Hetzner call with another method
-needs that list widened in the same change. The public edge's `.config/qits/egress.yml` is `routes:
-[]` since qits-2802: it is dormant while egress is private, so it holds no grant. Should egress go
-public again, restore the route there in the same change (the file carries it, commented).
-
-**By certificate, no bearer (epic qits-2626, qits-2760).** The deployed edge keeps a workload
-certificate for its own application, `application:qits-edge-private` or `application:qits-edge-overlay` (qits-trust-core's `WorkloadCertificate`,
-`qits.workload-certificate.enabled=true` from `PrivateVariantConfigSource`; the public edge, which
-cannot reach the private qits-certificates from `qits-net`, has it off with the anchors poller,
-qits-2816): made in memory at boot, issued by qits-certificates for
-its `qits` client's bearer, renewed at 2/3 of its day. While it holds one and no Hetzner token is
-configured, every Hetzner request goes to the same route on qits-egress' TLS proxy listener,
-`qits.edge.acme.hetzner-certificate-api-url` (default
-`https://${QITS_ENVIRONMENT}-qits-egress:8082/hetzner/v1/`), with the certificate and **no
-`Authorization`** — egress' audit line names it `principal=application:qits-edge-private
-auth=certificate clientSerial=<hex>` for the writer. The client trusts the JDK's CAs or the platform anchors
-(`PlatformTrust`), and checks the host name against egress' `DNS:<env>-qits-egress`.
-
-- **Decided per request** (`HetznerAccess.route`, `HetznerRoute` in the acme module), so a
-  certificate obtained or lapsed mid-pass changes the next call, not a later pass.
-- **A cold boot never waits on the CA**: with no certificate held the calls take the 8081 gateway
-  with the bearer, as above — which is how the edge's first ACME order goes out before
-  qits-certificates answers.
-- **One INFO line** names the path whenever it changes: `Hetzner DNS calls go to
-  https://<env>-qits-egress:8082 by its workload certificate, no bearer` (or `… with the edge's qits
-  bearer`).
-- **Never in direct mode**: the seed edge sends its Hetzner token to api.hetzner.cloud whatever it
-  holds. `qits.edge.acme.hetzner-by-certificate=false` switches the certificate path off.
-
-**Direct mode is the seed edge's, and only because of the cold boot.** The seed edge needs a real
-certificate before anything can be pulled or deployed, and qits-egress is deployed only by the
-train through that edge; so the stack keeps a token there (owner decision on qits-2523). The mode is
-chosen by whether a token is configured: `QITS_EDGE_ACME_HETZNER_TOKEN_FILE` (wins, read on every
-pass) or `QITS_EDGE_ACME_HETZNER_TOKEN` / `QITS_DNS_HETZNER_TOKEN` by value. No token is the ordinary
-deployed edge and is **not** a refusal — ACME being enabled no longer requires one. An EMPTY token
-file still is: a mounted secret that came up empty is a broken deployment, and falling quietly to the
-gateway would hide it. The token goes only where `QITS_EDGE_ACME_HETZNER_API_URL` points, so a
-configured token with the default URL would send it to the gateway, which refuses it (no qits
-identity) — direct mode needs both keys, as the seed stack sets them.
-
-**When the gateway refuses.** qits-egress answers 403 for a call without a grant (the writing edge's
-egress file not yet in the deployer's table, or the public edge writing while its `egress.yml` is
-`routes: []`), 502 `secret not configured` before
-`QITS_EGRESS_SECRET_HETZNER_DNS` exists, 503 without a grant table; a 4xx from Hetzner comes back
-through it unchanged. Each is thrown with the method, the path, the authority that answered, the
-status and the body (no secret in either), and handled exactly like a Hetzner error: the certificate
-reconcile logs it at ERROR and keeps the current certificate until its next run.
-
 ### Deployment
 
-Since qits-3262 the deployed `qits-edge` publishes no port (see *The public edge is stripped*). Only
-the bootstrap's seed edge still publishes `${PORT}` and `443`, from the bootstrap's stack file.
-
-`.config/qits/deployments.yml` makes this a **platform** service, deployed into the platform
-environment alone. There is no branch to deploy from: a deploy pulls the version coordinate the
-release published.
-One edge exists because there is one host port to bind, and it fronts every environment's services,
-so it belongs to no tier. The target is also what makes the routing work: a platform service joins
-every environment's per-application networks, so `<env>-qits-artifacts`, `<env>-qits-projects` and
-every other platform alias resolves for every name in `qits.edge.environments`. An
-environment service would reach only its own tier and answer 502 for the rest — which is exactly
-the shape `UpstreamOutageIT`'s third beat drives on purpose.
+Nothing deploys this repository (qits-3261): `.config/qits/` holds no `deployments.yml`.
 
 ## Building
 
@@ -1853,20 +1072,3 @@ Two things it left behind are still load-bearing here and are worth knowing the 
 dropped it), and the second surefire execution in `pom.xml` is its workaround for a Quarkus harness
 bug where a WebSocket upgrade only survives the first application start in a JVM. Anything else in
 this file that names it is history.
-
-### The Hetzner token, deployer-era (2026-08-31)
-
-*History since qits-2617: the deployed edge holds no Hetzner token any more; it calls Hetzner
-through qits-egress, which holds it. See [Who holds the Hetzner token](#who-holds-the-hetzner-token-qits-2617).*
-
-The deployer-managed edge container has no swarm secrets — qits-deployments'
-extras grammar carries env, mounts, publishes, aliases and groups, and nothing
-else — so `QITS_EDGE_ACME_HETZNER_TOKEN_FILE` pointing at
-`/run/secrets/qits-dns-hetzner-token` names a file that exists only in the
-bootstrap's seed stack. The live arrangement is the **by-value arm**:
-`env.QITS_EDGE_ACME_HETZNER_TOKEN` in the edge's config-host extras, beside
-where `QITS_EDGE_SESSIONS_CLIENT_SECRET` rode before the edge read its idp client
-from the deployer's `idp:client` resource, which established that a secret may
-ride there. The file arm wins when both are set, so the file entry must stay
-deleted until a deployer `secrets[i]` facility exists — that facility is the
-structural fix, and the day it lands this section inverts.

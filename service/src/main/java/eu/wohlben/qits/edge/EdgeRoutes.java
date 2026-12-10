@@ -3,7 +3,6 @@ package eu.wohlben.qits.edge;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.inject.Inject;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -71,11 +70,6 @@ public class EdgeRoutes {
   private static final int LABEL_LIMIT = 64;
 
   private static final int SUBPATH_LIMIT = 255;
-
-  /**
-   * Which variant this is: only the public edge reads a table's withdrawals, and is ready empty.
-   */
-  @Inject EdgeConfig config;
 
   private volatile View view = View.empty();
 
@@ -206,7 +200,7 @@ public class EdgeRoutes {
    * @param table a table {@link RouteTables#problem} found nothing wrong with
    */
   public void serve(long version, JsonObject table) {
-    View built = build(table, config.exposure().servesPlatformApps());
+    View built = build(table);
     synchronized (this) {
       view = built;
       this.version = version;
@@ -222,7 +216,7 @@ public class EdgeRoutes {
    */
   static EdgeRoutes detached(JsonObject table) {
     EdgeRoutes routes = new EdgeRoutes();
-    routes.view = build(table, true);
+    routes.view = build(table);
     routes.version = table.getLong("version", 0L);
     routes.loaded = true;
     return routes;
@@ -247,7 +241,7 @@ public class EdgeRoutes {
    * alone, the boot found none ever received, and {@link PlatformApps} are served by themselves.
    */
   public boolean ready() {
-    return loaded && (version != null || config.exposure().servesPlatformApps());
+    return loaded;
   }
 
   /**
@@ -388,7 +382,7 @@ public class EdgeRoutes {
   }
 
   /** The serving copy of one table. Static so it is asserted without a boot. */
-  private static View build(JsonObject table, boolean readsWithdrawn) {
+  private static View build(JsonObject table) {
     Map<String, List<EdgeEndpoint>> routes = new LinkedHashMap<>();
     Map<String, Map<String, ServiceHost>> byName = new LinkedHashMap<>();
     Map<String, Map<String, ServiceHost>> byApplication = new LinkedHashMap<>();
@@ -460,19 +454,16 @@ public class EdgeRoutes {
                     entry.subpath()));
       }
     }
-    if (readsWithdrawn) {
-      JsonArray absent = table.getJsonArray("withdrawn", new JsonArray());
-      for (int i = 0; i < absent.size(); i++) {
-        JsonObject entry = absent.getJsonObject(i);
-        Withdrawn withdrawal = new Withdrawn(entry.getString("host"), entry.getString("exposure"));
-        if (withdrawal.host() == null) {
-          continue;
-        }
-        withdrawn
-            .computeIfAbsent(
-                entry.getString("environment").strip(), ignored -> new LinkedHashMap<>())
-            .put(entry.getString("application").strip(), withdrawal);
+    JsonArray absent = table.getJsonArray("withdrawn", new JsonArray());
+    for (int i = 0; i < absent.size(); i++) {
+      JsonObject entry = absent.getJsonObject(i);
+      Withdrawn withdrawal = new Withdrawn(entry.getString("host"), entry.getString("exposure"));
+      if (withdrawal.host() == null) {
+        continue;
       }
+      withdrawn
+          .computeIfAbsent(entry.getString("environment").strip(), ignored -> new LinkedHashMap<>())
+          .put(entry.getString("application").strip(), withdrawal);
     }
     // Longest prefix first, which is the order resolve() relies on to pick the most specific route.
     Comparator<EdgeEndpoint> longestFirst =

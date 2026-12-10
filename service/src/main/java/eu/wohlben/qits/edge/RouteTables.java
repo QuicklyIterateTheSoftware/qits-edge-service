@@ -32,9 +32,9 @@ import org.jboss.logging.Logger;
  * {@code edge_route_table}: one row, the newest table this edge accepted — and the one {@link
  * EdgeRoutes} serves.
  *
- * <p><b>At boot the stored table is served first</b> ({@link #load}), before the private edge's
- * fetch ({@link RouteTableFetch}) or any push, so a restarted edge routes what it routed before it
- * stopped. A table stored later replaces the served one at once.
+ * <p><b>At boot the stored table is served first</b> ({@link #load}), before any push, so a
+ * restarted edge routes what it routed before it stopped. A table stored later replaces the served
+ * one at once.
  *
  * <p><b>The version only goes up.</b> A table whose {@code version} is not above the held one
  * changes nothing and is answered with the held version. An invalid table is refused whole — the
@@ -117,16 +117,12 @@ public class RouteTables {
    * none, and answers no {@link PlatformApps} label.
    */
   static boolean stripped(EdgeConfig config) {
-    return config.exposure() == ExposureClass.PUBLIC && !config.publicEdge().enabled();
+    return !config.publicEdge().enabled();
   }
 
-  /** The table name this edge answers for: {@code private} on the private edge, else public. */
+  /** The table name this edge answers for: always {@code public} since the variants retired. */
   String edge() {
-    return edgeOf(config.exposure());
-  }
-
-  static String edgeOf(ExposureClass exposure) {
-    return exposure == ExposureClass.PRIVATE ? PRIVATE : PUBLIC;
+    return PUBLIC;
   }
 
   /**
@@ -244,7 +240,7 @@ public class RouteTables {
     }
     Object rawVersion = table.getValue("version");
     long version = rawVersion instanceof Number number ? number.longValue() : 0;
-    String reason = problem(table, edge(), config.environments(), config.exposure(), config.apps());
+    String reason = problem(table, edge(), config.environments(), config.apps());
     if (reason != null) {
       LOG.infof(
           "route table %s would be refused: %s",
@@ -264,7 +260,7 @@ public class RouteTables {
     }
     Object rawVersion = table.getValue("version");
     Long version = rawVersion instanceof Number number ? number.longValue() : null;
-    String reason = problem(table, edge(), config.environments(), config.exposure(), config.apps());
+    String reason = problem(table, edge(), config.environments(), config.apps());
     if (reason != null) {
       return refused(version, reason);
     }
@@ -329,17 +325,15 @@ public class RouteTables {
    *
    * @param edge the table name this edge answers for ({@code public} or {@code private})
    * @param environments the environment names, which no host may be
-   * @param exposure this edge's class: only an edge that serves {@link PlatformApps} guards them
    * @param overrides the platform labels' address overrides, as the router dials them
    */
   static String problem(
       JsonObject table,
       String edge,
       List<String> environments,
-      ExposureClass exposure,
       Map<String, EdgeConfig.App> overrides) {
     try {
-      check(table, edge, environments, exposure, overrides);
+      check(table, edge, environments, overrides);
       return null;
     } catch (IllegalArgumentException | ClassCastException invalid) {
       return invalid instanceof ClassCastException
@@ -352,7 +346,6 @@ public class RouteTables {
       JsonObject table,
       String edge,
       List<String> environments,
-      ExposureClass exposure,
       Map<String, EdgeConfig.App> overrides) {
     String named = table.getString("edge");
     if (!edge.equals(named)) {
@@ -444,7 +437,7 @@ public class RouteTables {
 
       String raw = application.getString("browserHost");
       if (raw != null && !raw.isBlank()) {
-        String host = browserHost(raw, environment, environmentNames, exposure, overrides, primary);
+        String host = browserHost(raw, environment, environmentNames, overrides, primary);
         String incumbent = hosts.putIfAbsent(environment + "\n" + host, name);
         if (incumbent != null) {
           throw new IllegalArgumentException(
@@ -527,7 +520,6 @@ public class RouteTables {
       String raw,
       String environment,
       Set<String> environmentNames,
-      ExposureClass exposure,
       Map<String, EdgeConfig.App> overrides,
       Upstream published) {
     String host = raw.strip().toLowerCase(Locale.ROOT);
@@ -542,7 +534,7 @@ public class RouteTables {
               + "` is an environment name. The first label reads as an application, so that"
               + " environment would stop being reachable by name.");
     }
-    if (exposure.servesPlatformApps() && PlatformApps.contains(host)) {
+    if (PlatformApps.contains(host)) {
       Upstream pattern = EdgeRouter.appUpstream(host, environment, overrides);
       if (!pattern.host().equalsIgnoreCase(published.host())
           || pattern.port() != published.port()) {

@@ -12,30 +12,20 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.jboss.logging.Logger;
 
 /**
- * Reads the project lifecycle log to its head at startup, then asks for one certificate reconcile.
+ * Reads the project lifecycle log to its head at startup.
  *
  * <p><b>It does not hold the edge's readiness down.</b> Readiness is the route table's ({@link
- * EdgeRoutes#ready()}); the consequence here is narrower — but it is no longer only a certificate.
- * The slug set became a ROUTING input when the grammar grew its project tiers, so a projection that
- * is behind reads two shapes of name wrongly, and {@link #authoritative()} is what the router asks
- * before it answers either of them 404. That is a 503 on the handful of names whose reading could
- * still change, rather than a refusal of every request the edge has: see {@link
+ * EdgeRoutes#ready()}). The slug set is a ROUTING input, so a projection that is behind reads two
+ * shapes of name wrongly, and {@link #authoritative()} is what the router asks before it answers
+ * either of them 404. That is a 503 on the few names whose reading could still change: see {@link
  * HostEnvironments#projectSensitive(String, java.util.Set)}.
  *
  * <p><b>A restarted edge with data serves normally throughout.</b> {@code edge_project} is
- * persisted, so the slugs of a platform that has been running are already loaded before the first
- * request; the only names the barrier touches are the ones that would have 404'd anyway. The window
- * is a genuinely behind projection — a wiped database, or a first boot.
+ * persisted, so the slugs are loaded before the first request. The window is a genuinely behind
+ * projection: a wiped database, or a first boot.
  *
- * <p><b>The reconcile at the end closes a boot race.</b> {@link EdgeCertificateManager} reconciles
- * on its own {@code StartupEvent}, and on a fresh edge — or after the edge database is wiped — that
- * runs while this catch-up is still replaying, so it computes a desired set with no projects in it
- * and finds nothing due. One request once the head is reached is what turns that into the whole
- * set; it is debounced like every other, so a burst of replayed creates and this call are one
- * order.
- *
- * <p>Retries indefinitely, for the same reason the routing bootstrap does: qits-events being
- * briefly down must not leave the certificate permanently short of a tier.
+ * <p>Retries indefinitely: qits-events being briefly down must not leave the projection behind for
+ * good.
  */
 @ApplicationScoped
 public class ProjectSansBootstrap {
@@ -44,7 +34,6 @@ public class ProjectSansBootstrap {
 
   @Inject DeploymentProjectionCatchup catchup;
   @Inject EdgeConfig config;
-  @Inject EdgeCertificateManager certificates;
 
   /** Counted for the log line when no catch-up runs (qits-2773); null under the suites'. */
   @Inject EdgeProjects projects;
@@ -61,13 +50,8 @@ public class ProjectSansBootstrap {
 
   ProjectSansBootstrap() {}
 
-  ProjectSansBootstrap(
-      DeploymentProjectionCatchup catchup,
-      EdgeCertificateManager certificates,
-      boolean required,
-      Duration retry) {
+  ProjectSansBootstrap(DeploymentProjectionCatchup catchup, boolean required, Duration retry) {
     this.catchup = catchup;
-    this.certificates = certificates;
     this.required = required;
     this.retry = retry;
   }
@@ -94,7 +78,7 @@ public class ProjectSansBootstrap {
       caughtUp.set(true);
       LOG.infof(
           "this edge reads no qits-events (qits-2773): it routes on the %d persisted project(s)"
-              + " and writes no DNS or certificate",
+              + " and writes no DNS",
           projects == null ? 0 : projects.slugs().size());
       return;
     }
@@ -131,12 +115,10 @@ public class ProjectSansBootstrap {
         // arrives between the two must find the slug set complete, and a reconcile takes minutes.
         caughtUp.set(true);
         LOG.infof(
-            "project SAN projection caught up to qits-events (%d frame(s) handled)",
-            result.handled());
-        certificates.requestReconcile();
+            "project projection caught up to qits-events (%d frame(s) handled)", result.handled());
         return;
       }
-      LOG.warnf("project SAN projection is not ready (%s); retrying in %s", result.status(), retry);
+      LOG.warnf("project projection is not ready (%s); retrying in %s", result.status(), retry);
       if (!waitForRetry()) {
         return;
       }
@@ -168,10 +150,9 @@ public class ProjectSansBootstrap {
       Thread.currentThread().interrupt();
       caughtUp.set(true);
       LOG.warn(
-          "project SAN catch-up was interrupted before it reached the log head; the barrier is"
+          "project catch-up was interrupted before it reached the log head; the barrier is"
               + " lowered rather than left up, so this edge routes on the slugs it has and a"
-              + " project created since is a 404 rather than a 503 forever. The certificate keeps"
-              + " the names it has until the next scheduled reconcile.");
+              + " project created since is a 404 rather than a 503 forever.");
       return false;
     }
   }

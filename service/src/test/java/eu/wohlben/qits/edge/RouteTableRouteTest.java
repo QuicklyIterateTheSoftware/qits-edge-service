@@ -1,7 +1,6 @@
 package eu.wohlben.qits.edge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -41,8 +40,6 @@ class RouteTableRouteTest {
   URL base;
 
   @Inject EdgeConfig config;
-
-  @Inject RouteTableFetch fetch;
 
   @Inject EdgeRoutes routes;
 
@@ -255,11 +252,6 @@ class RouteTableRouteTest {
       HttpResponse<String> check = check(table(100).encode(), refused);
       assertEquals(403, check.statusCode(), refused + ": " + check.body());
     }
-  }
-
-  @Test
-  void thePublicEdgeNeverFetches() {
-    assertFalse(fetch.fetching());
   }
 
   private HttpResponse<String> put(String body, String authorization) throws Exception {
