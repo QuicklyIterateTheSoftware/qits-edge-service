@@ -7,6 +7,12 @@ name is a door: it answers `GET /` with a redirect to the projects host and serv
 A small Quarkus 3 (Java 25) application that compiles to a **GraalVM native binary**. It holds no
 browser session of its own: the browser gate reads idp's, caches what idp said, and forgets it.
 
+## This repository deploys nothing (qits-3261)
+
+`.config/qits/` holds no `deployments.yml`, no variant files and no egress files. A release still
+builds and publishes the image, and the deployer records it as "declares no deployments.yml" and
+deploys nothing. The edges are retired with `qits deployments retire`.
+
 ## The public edge is stripped (qits-3262)
 
 The deployed main deployment, `qits-edge`, serves nothing any more. Every service is private, and
