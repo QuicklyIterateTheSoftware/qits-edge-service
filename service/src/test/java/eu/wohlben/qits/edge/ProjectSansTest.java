@@ -10,14 +10,12 @@ import io.quarkus.agroal.DataSource;
 import io.quarkus.test.common.WithTestResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.vertx.core.json.JsonObject;
-import jakarta.enterprise.inject.Vetoed;
 import jakarta.inject.Inject;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -30,11 +28,6 @@ import org.junit.jupiter.api.Test;
  * a WebSocket upgrade through {@code vertx-http-proxy} only survives the first start in a JVM — so
  * a second configuration in this suite is how {@code EdgeRoutingTest}'s socket test starts failing
  * for no visible reason. One resource, one configuration, one start; see that class's javadoc.
- *
- * <p><b>No ACME order is ever placed here.</b> The subscriber is built by hand against a recording
- * stand-in for {@link EdgeCertificateManager}, so "a create asks for a reconcile" is asserted as a
- * call rather than as a certificate. The real manager is inert in this configuration anyway ({@code
- * qits.edge.acme.enabled=false}), which is precisely why it could not be asserted on.
  */
 @QuarkusTest
 @WithTestResource(StubGateways.class)
@@ -46,29 +39,6 @@ class ProjectSansTest {
   @DataSource("edge")
   AgroalDataSource edgeDataSource;
 
-  /**
-   * The reconcile trigger, counted instead of performed.
-   *
-   * <p>{@code @Vetoed} because {@code @ApplicationScoped} is {@code @Inherited}: without it this
-   * subclass is discovered as a SECOND bean of the manager's type and every injection point in the
-   * application becomes ambiguous.
-   */
-  @Vetoed
-  static final class RecordingCertificates extends EdgeCertificateManager {
-
-    final AtomicInteger requests = new AtomicInteger();
-
-    RecordingCertificates() {
-      super(null, null, null, null, null);
-    }
-
-    @Override
-    public void requestReconcile() {
-      requests.incrementAndGet();
-    }
-  }
-
-  private RecordingCertificates certificates;
   private ProjectLifecycleSubscriber subscriber;
 
   @BeforeEach
@@ -78,8 +48,7 @@ class ProjectSansTest {
       delete.executeUpdate();
     }
     projects.load(null);
-    certificates = new RecordingCertificates();
-    subscriber = new ProjectLifecycleSubscriber(projects, certificates);
+    subscriber = new ProjectLifecycleSubscriber(projects);
   }
 
   @Test
@@ -117,18 +86,13 @@ class ProjectSansTest {
   }
 
   @Test
-  void aChangedProjectMovesTheFlagAndOrdersNoCertificate() {
-    // The served slug set is identical either side of this frame, and the desired SAN list with it,
-    // so an order here would spend one of Let's Encrypt's five duplicate certificates a week to
-    // install exactly the names that are already installed.
+  void aChangedProjectMovesTheFlag() {
     subscriber.onFrame(created("acme", "p-1", Instant.parse("2026-09-07T10:00:00Z"), true));
-    certificates.requests.set(0);
 
     subscriber.onFrame(changed("acme", "p-1", Instant.parse("2026-09-07T11:00:00Z"), false));
 
     assertEquals(java.util.Set.of("acme"), projects.slugs());
     assertFalse(projects.supportsEnvironments("acme"));
-    assertEquals(0, certificates.requests.get());
   }
 
   @Test
@@ -140,20 +104,15 @@ class ProjectSansTest {
   }
 
   @Test
-  void aCreatedProjectBecomesASlugAndAsksForOneReconcile() {
+  void aCreatedProjectBecomesASlug() {
     subscriber.onFrame(created("acme", "p-1", Instant.parse("2026-09-07T10:00:00Z")));
 
     assertTrue(projects.slugs().contains("acme"));
-    assertEquals(1, certificates.requests.get());
   }
 
   @Test
-  void aDeletedProjectLeavesTheSlugSetAndOrdersNothing() {
-    // A shrinking desired set is not a missing SAN: every name on the installed certificate still
-    // answers, so the wildcard ages out at the next renewal rather than spending one of Let's
-    // Encrypt's five duplicate certificates a week.
+  void aDeletedProjectLeavesTheSlugSet() {
     subscriber.onFrame(created("acme", "p-1", Instant.parse("2026-09-07T10:00:00Z")));
-    certificates.requests.set(0);
 
     subscriber.onFrame(deleted("acme", "p-1", Instant.parse("2026-09-07T11:00:00Z")));
 
@@ -161,7 +120,6 @@ class ProjectSansTest {
     // And out of the flag view with it: the two are one snapshot, so a tombstone can never be a
     // project that projects() names and slugs() does not.
     assertTrue(projects.projects().isEmpty());
-    assertEquals(0, certificates.requests.get());
   }
 
   @Test
@@ -173,14 +131,12 @@ class ProjectSansTest {
     subscriber.onFrame(created("acme", "p-1", Instant.parse("2026-09-07T10:00:00Z")));
 
     assertFalse(projects.slugs().contains("acme"));
-    assertEquals(0, certificates.requests.get());
   }
 
   @Test
-  void replayingTheSameContentChangesNothingAndOrdersNothing() {
+  void replayingTheSameContentChangesNothing() {
     EventFrame create = created("acme", "p-1", Instant.parse("2026-09-07T10:00:00Z"));
     subscriber.onFrame(create);
-    certificates.requests.set(0);
 
     // The identical frame, as a catch-up hands it over again — and the same announcement carrying a
     // fresh event id, which is what a republish looks like. Neither moves the served set.
@@ -188,15 +144,12 @@ class ProjectSansTest {
     subscriber.onFrame(created("acme", "p-1", Instant.parse("2026-09-07T12:00:00Z")));
 
     assertEquals(java.util.Set.of("acme"), projects.slugs());
-    assertEquals(0, certificates.requests.get());
   }
 
   @Test
   void aPoisonPayloadIsSettledRatherThanThrown() {
     // Each of these is permanently bad, so a throw would pin this consumer's watermark forever and
-    // the certificate would never learn about any project published after it. And a slug that is
-    // not a DNS label must never reach CertificateNames, where one bad name refuses the order for
-    // every good project too.
+    // the projection would never learn about any project published after it.
     subscriber.onFrame(
         frame(ProjectLifecycleSubscriber.CREATED, new JsonObject().put("projectId", "p-1")));
     subscriber.onFrame(
@@ -214,7 +167,6 @@ class ProjectSansTest {
             null));
 
     assertTrue(projects.slugs().isEmpty());
-    assertEquals(0, certificates.requests.get());
   }
 
   @Test
@@ -225,8 +177,7 @@ class ProjectSansTest {
     // to lower it — the one state the barrier must never reach. What it falls back to is the
     // behaviour the platform had before the barrier existed.
     ProjectSansBootstrap bootstrap =
-        new ProjectSansBootstrap(
-            alwaysUnavailable(), certificates, true, java.time.Duration.ofSeconds(30));
+        new ProjectSansBootstrap(alwaysUnavailable(), true, java.time.Duration.ofSeconds(30));
     Thread worker = new Thread(bootstrap::catchUpAndRequestReconcile, "an-interrupted-catch-up");
     worker.start();
     awaitSleeping(worker);
@@ -239,7 +190,6 @@ class ProjectSansTest {
     assertFalse(worker.isAlive());
     assertTrue(bootstrap.authoritative());
     // And nothing is ordered on the way out: the desired set was never complete.
-    assertEquals(0, certificates.requests.get());
   }
 
   @Test
@@ -262,11 +212,10 @@ class ProjectSansTest {
           }
         };
     ProjectSansBootstrap bootstrap =
-        new ProjectSansBootstrap(counting, certificates, false, java.time.Duration.ofSeconds(30));
+        new ProjectSansBootstrap(counting, false, java.time.Duration.ofSeconds(30));
     bootstrap.begin();
     assertTrue(bootstrap.authoritative());
     assertEquals(0, calls.get());
-    assertEquals(0, certificates.requests.get(), "and nothing is ordered");
   }
 
   /** A qits-events nobody can read, so the loop always reaches its retry. */

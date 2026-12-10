@@ -74,14 +74,6 @@ public interface EdgeConfig {
   @WithDefault("prod")
   String defaultEnvironment();
 
-  /**
-   * Which deployments this edge serves, {@code QITS_EDGE_EXPOSURE} — see {@link ExposureClass}.
-   * {@code public} is the edge every installation had before epic qits-1976; {@code private} is the
-   * second deployment of the same image, behind the WireGuard tunnel.
-   */
-  @WithDefault("public")
-  ExposureClass exposure();
-
   /** Which connections the listener accepts at all — see {@link ListenerAllowList}. */
   Listen listen();
 
@@ -96,9 +88,7 @@ public interface EdgeConfig {
      * the {@link PlatformApps} labels from code, and a route table pushed by qits-deployments. True
      * by default, but {@code false} under {@code %prod}: the deployed {@code qits-edge} is
      * stripped, because nothing public goes through it any more and qits-public takes the public
-     * host. The bootstrap's seed edge gets {@code true} from {@link
-     * PrivateVariantConfigSource#SEED}, because it still serves {@code registry} and {@code idp}
-     * publicly on a cold boot. A private edge never reads it.
+     * host.
      */
     @WithDefault("true")
     boolean enabled();
@@ -109,22 +99,9 @@ public interface EdgeConfig {
     /**
      * The local addresses a connection may arrive on, as CIDR blocks. Absent or empty accepts every
      * connection; set, a connection outside them is closed before routing, and the loopback is
-     * always added. The private edge states {@code 100.96.0.0/24,10.231.0.0/20}.
+     * always added.
      */
     Optional<List<String>> allowedLocalCidrs();
-  }
-
-  /** The private edge's per-request line — see {@link eu.wohlben.qits.edge.PeerLog}. */
-  PeerLogConfig peerLog();
-
-  interface PeerLogConfig {
-
-    /**
-     * The private overlay, {@code qits-private}: a remote inside it is logged as {@code
-     * peer=overlay}. It is the same block the private edge's allow-list admits.
-     */
-    @WithDefault("10.231.0.0/20")
-    String overlayCidr();
   }
 
   /**
@@ -155,51 +132,11 @@ public interface EdgeConfig {
      */
     @WithDefault("${QITS_ENVIRONMENT:dev}-qits-deployments")
     String publisher();
-
-    /**
-     * Where the private edge fetches its table at start, {@code http://<env>-qits-deployments:8080}
-     * — set by {@link PrivateVariantConfigSource} and nowhere else. Absent on the public edge,
-     * which never fetches: it is not on the deployer's network.
-     */
-    Optional<String> url();
-  }
-
-  /** The public edge's telemetry, held for the private edge to pull (qits-2774). */
-  Telemetry telemetry();
-
-  interface Telemetry {
-
-    /** The public edge's buffer cap: the oldest batches are dropped beyond it. */
-    @WithDefault("16777216")
-    long bufferBytes();
-
-    /**
-     * Where an edge pulls the public edge's batches from. No variant sets it since qits-3262: the
-     * public edge is stripped, so the private edge no longer pulls from {@code node.<domain>}.
-     * Absent, nothing pulls.
-     */
-    Optional<String> pullUrl();
-
-    /**
-     * The one idp client allowed to pull: the {@code sub} a {@code GET /edge-telemetry} bearer must
-     * carry, the private edge's own client. A pull deletes what it acknowledges, so no other
-     * service may make one.
-     */
-    @WithDefault("${QITS_ENVIRONMENT:dev}-qits-edge-private")
-    String puller();
-
-    /** How long the puller waits between pulls that found the buffer drained. */
-    @WithDefault("PT5S")
-    Duration pullInterval();
-
-    /** The bytes one pull asks for at most. */
-    @WithDefault("4194304")
-    long pullBytes();
   }
 
   /**
-   * The startup catch-ups that read the project and WireGuard-peer projections to qits-events' head
-   * ({@link ProjectSansBootstrap}, {@code wireguard.LivePeers}).
+   * The startup catch-up that reads the project projection to qits-events' head ({@link
+   * ProjectSansBootstrap}).
    */
   Catchup catchup();
 

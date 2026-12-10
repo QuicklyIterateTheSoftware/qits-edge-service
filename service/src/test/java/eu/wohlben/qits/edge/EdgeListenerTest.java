@@ -13,8 +13,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
-import java.util.logging.Handler;
-import java.util.logging.LogRecord;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -39,7 +37,7 @@ class EdgeListenerTest {
   @Test
   void aConnectionOnARefusedLocalAddressIsClosedBeforeRouting() throws Exception {
     List<String> routed = new CopyOnWriteArrayList<>();
-    int port = serve(ListenerAllowList.exactly(List.of(Cidr.parse("100.96.0.0/24"))), null, routed);
+    int port = serve(ListenerAllowList.exactly(List.of(Cidr.parse("100.96.0.0/24"))), routed);
 
     assertEquals("", exchange(port), "closed with nothing written back");
     assertEquals(List.of(), routed, "nothing behind the listener route ran");
@@ -48,99 +46,16 @@ class EdgeListenerTest {
   @Test
   void aConnectionOnAnAllowedLocalAddressIsRouted() throws Exception {
     List<String> routed = new CopyOnWriteArrayList<>();
-    int port = serve(ListenerAllowList.of(List.of("100.96.0.0/24")), null, routed);
+    int port = serve(ListenerAllowList.of(List.of("100.96.0.0/24")), routed);
 
     assertTrue(exchange(port).startsWith("HTTP/1.1 200"), "the loopback is always admitted");
     assertEquals(List.of("/peers"), routed);
   }
 
-  @Test
-  void aPrivateEdgeLogsOneLinePerRequestOnThePeerLogger() throws Exception {
-    List<String> lines = new CopyOnWriteArrayList<>();
-    java.util.logging.Logger logger = java.util.logging.Logger.getLogger(PeerLog.CATEGORY);
-    Handler capture =
-        new Handler() {
-          @Override
-          public void publish(LogRecord record) {
-            lines.add(record.getMessage());
-          }
-
-          @Override
-          public void flush() {}
-
-          @Override
-          public void close() {}
-        };
-    logger.addHandler(capture);
-    try {
-      int port =
-          serve(
-              ListenerAllowList.of(List.of()),
-              new PeerLog(List.of(), Cidr.parse("10.231.0.0/20")),
-              new CopyOnWriteArrayList<>());
-      exchange(port);
-      for (int i = 0; i < 50 && lines.isEmpty(); i++) {
-        Thread.sleep(20);
-      }
-      Thread.sleep(100);
-      assertEquals(
-          List.of(
-              "peer=unknown ip=127.0.0.1 method=GET host=ci.dev.acme.wohlben.eu path=/peers"
-                  + " status=200"),
-          lines);
-    } finally {
-      logger.removeHandler(capture);
-    }
-  }
-
-  @Test
-  void theLoopbackHealthCheckWritesNoPeerLine() throws Exception {
-    List<String> lines = new CopyOnWriteArrayList<>();
-    java.util.logging.Logger logger = java.util.logging.Logger.getLogger(PeerLog.CATEGORY);
-    Handler capture =
-        new Handler() {
-          @Override
-          public void publish(LogRecord record) {
-            lines.add(record.getMessage());
-          }
-
-          @Override
-          public void flush() {}
-
-          @Override
-          public void close() {}
-        };
-    logger.addHandler(capture);
-    try {
-      List<String> routed = new CopyOnWriteArrayList<>();
-      int port =
-          serve(
-              ListenerAllowList.of(List.of()),
-              new PeerLog(List.of(), Cidr.parse("10.231.0.0/20")),
-              routed,
-              false);
-      assertTrue(exchange(port).startsWith("HTTP/1.1 200"), "the health check is still served");
-      Thread.sleep(150);
-      assertEquals(List.of(), lines);
-    } finally {
-      logger.removeHandler(capture);
-    }
-  }
-
-  private int serve(ListenerAllowList allowed, PeerLog peerLog, List<String> routed)
-      throws Exception {
-    return serve(allowed, peerLog, routed, true);
-  }
-
-  private int serve(
-      ListenerAllowList allowed, PeerLog peerLog, List<String> routed, boolean logLoopback)
-      throws Exception {
+  private int serve(ListenerAllowList allowed, List<String> routed) throws Exception {
     vertx = Vertx.vertx();
     Router router = Router.router(vertx);
-    router
-        .route()
-        .order(EdgeListener.ROUTE_ORDER)
-        .handler(EdgeListener.handler(allowed, peerLog, logLoopback));
+    router.route().order(EdgeListener.ROUTE_ORDER).handler(EdgeListener.handler(allowed));
     router
         .route()
         .handler(

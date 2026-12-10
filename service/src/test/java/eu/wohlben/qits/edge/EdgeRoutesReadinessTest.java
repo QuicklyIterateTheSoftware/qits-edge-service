@@ -7,40 +7,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
-import java.lang.reflect.Proxy;
 import org.junit.jupiter.api.Test;
 
-/**
- * When each variant is ready (epic qits-2174), asserted without a boot: {@code EdgeRoutingTest}
- * runs the public profile only, and the private edge is the one that waits for a table.
- */
+/** When the edge is ready (epic qits-2174), asserted without a boot. */
 class EdgeRoutesReadinessTest {
 
   @Test
   void nothingIsReadyBeforeTheBootHasLooked() {
-    assertFalse(routes(ExposureClass.PUBLIC).ready());
-    assertFalse(routes(ExposureClass.PRIVATE).ready());
-  }
-
-  @Test
-  void thePrivateEdgeIsReadyOnlyOnceATableIsLoaded() {
-    EdgeRoutes routes = routes(ExposureClass.PRIVATE);
-    routes.serveNothing();
-    assertFalse(routes.ready(), "an empty database waits for the fetch at start");
-    assertFalse(routes.tableLoaded());
-
-    routes.serve(7, table("private"));
-    assertTrue(routes.ready());
-    assertTrue(routes.tableLoaded());
-    assertEquals(7L, routes.version());
-    assertEquals("qits-ci", routes.serviceHost("dev", "ci").application());
+    assertFalse(routes().ready());
   }
 
   @Test
   void thePublicEdgeIsReadyWithNoTableEverReceived() {
     // The deployer pushes the public edge's first table only once the edge reports healthy, so
     // waiting for that push would be waiting forever: PlatformApps alone is served meanwhile.
-    EdgeRoutes routes = routes(ExposureClass.PUBLIC);
+    EdgeRoutes routes = routes();
     routes.serveNothing();
     assertTrue(routes.ready());
     assertFalse(routes.tableLoaded(), "but nothing may be withdrawn or deleted on its word");
@@ -52,21 +33,16 @@ class EdgeRoutesReadinessTest {
   }
 
   @Test
-  void onlyThePublicEdgeReadsAWithdrawal() {
-    EdgeRoutes publicEdge = routes(ExposureClass.PUBLIC);
-    publicEdge.serve(1, table("public"));
+  void theEdgeReadsAWithdrawal() {
+    EdgeRoutes routes = routes();
+    routes.serve(1, table("public"));
     assertEquals(
-        new EdgeRoutes.Withdrawn("stt", "private"),
-        publicEdge.withdrawnHosts("dev").get("qits-stt"));
-
-    EdgeRoutes privateEdge = routes(ExposureClass.PRIVATE);
-    privateEdge.serve(1, table("private"));
-    assertTrue(privateEdge.withdrawnHosts("dev").isEmpty());
+        new EdgeRoutes.Withdrawn("stt", "private"), routes.withdrawnHosts("dev").get("qits-stt"));
   }
 
   @Test
   void theServedViewIsTheTable() {
-    EdgeRoutes routes = routes(ExposureClass.PUBLIC);
+    EdgeRoutes routes = routes();
     routes.serve(1, table("public"));
     // Longest prefix first, the primary route is the first declared, and every placement carries
     // the application's host and primary path.
@@ -126,19 +102,7 @@ class EdgeRoutesReadinessTest {
         .put("upstreamPort", port);
   }
 
-  private static EdgeRoutes routes(ExposureClass exposure) {
-    EdgeRoutes routes = new EdgeRoutes();
-    routes.config =
-        (EdgeConfig)
-            Proxy.newProxyInstance(
-                EdgeConfig.class.getClassLoader(),
-                new Class<?>[] {EdgeConfig.class},
-                (proxy, method, args) -> {
-                  if ("exposure".equals(method.getName())) {
-                    return exposure;
-                  }
-                  throw new UnsupportedOperationException(method.getName());
-                });
-    return routes;
+  private static EdgeRoutes routes() {
+    return new EdgeRoutes();
   }
 }

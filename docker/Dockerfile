@@ -100,78 +100,13 @@ RUN --mount=type=secret,id=qits-client-id \
 # line. The sbom stage's COPY then fails on a file nothing wrote. The spelling matters too: the bare
 # -DskipNotDeployed=false is silently ignored; only the cyclonedx.-prefixed one reaches the plugin.
 
-# --- stage `wireguard`: the private edge's two Go binaries ----------------------------------------
-# Both are static (CGO_ENABLED=0) and stripped, so they need nothing from the runtime image, and both
-# are only ever run by the private edge (QITS_VARIANT=private) — see README.md, "The private edge":
-#
-#   wireguard-go     userspace WireGuard: swarm can neither load a kernel module nor share a network
-#                    namespace between services, so the tunnel lives in this container. Installed as
-#                    the module golang.zx2c4.com/wireguard at the pseudo-version of tag 0.0.20250522
-#                    (commit f333402bd9cb); the checksum database pins its content.
-#   qits-edge-init   docker/edge-init, ours: as root, brings up wg0 (with --wireguard), then drops to
-#                    uid 1001 and execs the edge. Its one dependency, golang.org/x/sys, is pinned by
-#                    go.sum. CI vets and tests it (docker/go-check.sh, run by the service's verify).
-#
-# Every module comes through the platform's GOPROXY (epic qits-3101), never from proxy.golang.org:
-# qits-artifacts' hosted modules, then qits-mirror's cache of proxy.golang.org, then off. A recipe
-# that passes GOPROXY and GONOSUMDB as build args wins; otherwise both are derived from QITS_DOMAIN,
-# the same addresses the CI lease sets. Both hosts are gated: the RUN turns the two build secrets
-# (java-service's pair, the token subject and the token) into a netrc for them, which go reads for
-# proxy requests. The netrc lives in /tmp for this RUN only and is removed before the layer is kept.
-# GOTOOLCHAIN=local: a go.mod asking for a newer Go fails instead of downloading one.
-#
-# The stage also writes the Go half of the image's SBOM: cyclonedx-gomod (v1.12.0) describes both
-# binaries from their build info, and docker/sbom-merge adds them to the service's CycloneDX document in the `sbom` stage below.
-#
-# `mirror.qits.$QITS_DOMAIN/hub/…` is the same pull-through mirror, pointed at Docker Hub.
-FROM mirror.qits.${QITS_DOMAIN}/hub/library/golang:1.27 AS wireguard
-ARG QITS_DOMAIN=wohlben.eu
-ARG GOPROXY=
-ARG GONOSUMDB=
-ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-trimpath GOBIN=/out
-WORKDIR /src
-COPY docker/edge-init/ /src/edge-init/
-COPY docker/sbom-merge/ /src/sbom-merge/
-RUN --mount=type=secret,id=qits-client-id \
-    --mount=type=secret,id=qits-client-secret \
-    set -eu; \
-    export GOPROXY="${GOPROXY:-https://registry.qits.$QITS_DOMAIN/artifacts/go/go,https://mirror.qits.$QITS_DOMAIN/mirror/go/golang,off}"; \
-    export GONOSUMDB="${GONOSUMDB:-qits.$QITS_DOMAIN}"; \
-    export NETRC=/tmp/qits-netrc; \
-    ( umask 077; \
-      id="$(cat /run/secrets/qits-client-id 2>/dev/null || true)"; \
-      secret="$(cat /run/secrets/qits-client-secret 2>/dev/null || true)"; \
-      : > "$NETRC"; \
-      if [ -n "$id" ] && [ -n "$secret" ]; then \
-        for host in "registry.qits.$QITS_DOMAIN" "mirror.qits.$QITS_DOMAIN"; do \
-          printf 'machine %s login %s password %s\n' "$host" "$id" "$secret" >> "$NETRC"; \
-        done; \
-      fi ); \
-    go install -ldflags '-s -w' golang.zx2c4.com/wireguard@v0.0.0-20250521234502-f333402bd9cb; \
-    mv /out/wireguard /out/wireguard-go; \
-    (cd /src/edge-init && go build -ldflags '-s -w' -o /out/qits-edge-init .); \
-    (cd /src/sbom-merge && go build -o /usr/local/bin/qits-sbom-merge .); \
-    GOBIN=/usr/local/bin go install github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@v1.12.0; \
-    rm -f "$NETRC"; \
-    mkdir -p /sbom; \
-    cyclonedx-gomod bin -json -output /sbom/qits-edge-init.json /out/qits-edge-init; \
-    cyclonedx-gomod bin -json -output /sbom/wireguard-go.json /out/wireguard-go
-
 # --- sbom ----------------------------------------------------------------------------------------
 # The image's CycloneDX document, exported so the release step can PUT it to the platform's SBOM
-# store: the service module's, with the two Go binaries added (docker/sbom-merge). Stages rather than
-# a layer of the runtime image, and BEFORE the runtime stage on purpose: the last stage is what a
-# plain `docker build` builds, and that must stay the image. The release step reaches this one with
-# `--target sbom --output type=local` using the SAME args and secrets as the image build, so every
-# layer above is a cache hit and the export costs seconds. `makeBom` rides on the mvnw invocation
-# above rather than a second one, for the same cache reason — one RUN, one layer, one truth.
-FROM wireguard AS sbom-merge
-COPY --from=build /src/service/target/sbom.json /sbom/service.json
-RUN qits-sbom-merge /sbom/service.json /sbom/qits-edge-init.json /sbom/wireguard-go.json \
-      > /sbom/sbom.json
-
+# store: the service module's. A stage rather than a layer of the runtime image, and BEFORE the
+# runtime stage on purpose: the last stage is what a plain `docker build` builds, and that must stay
+# the image. The release step reaches this one with `--target sbom --output type=local`.
 FROM scratch AS sbom
-COPY --from=sbom-merge /sbom/sbom.json /sbom.json
+COPY --from=build /src/service/target/sbom.json /sbom.json
 
 # --- runtime -------------------------------------------------------------------------------------
 # `mirror.qits.$QITS_DOMAIN/redhat/…` is the same mirror, pointed at registry.access.redhat.com.
@@ -183,23 +118,12 @@ WORKDIR /work
 COPY --from=build --chown=1001:root /src/service/target/qits-platform-edge /work/qits-platform-edge
 RUN chmod +x /work/qits-platform-edge
 
-# Root-owned and run only by the entrypoint: the private edge's tunnel, and the init helper every
-# edge starts through.
-COPY --from=wireguard /out/wireguard-go /out/qits-edge-init /usr/local/bin/
 COPY docker/entrypoint.sh /work/entrypoint.sh
-RUN chmod 0755 /work/entrypoint.sh /usr/local/bin/wireguard-go /usr/local/bin/qits-edge-init
+RUN chmod 0755 /work/entrypoint.sh
 
 EXPOSE 8080
-# ROOT, and only for the entrypoint's first milliseconds. The private edge has to create /dev/net/tun,
-# start wireguard-go and configure wg0, which needs root and NET_ADMIN; `USER 1001` would make that
-# impossible. The edge itself still never runs as root, on either edge: docker/entrypoint.sh hands
-# every start to qits-edge-init, which drops to uid 1001, gid 0, no supplementary groups — and so no
-# capabilities — before it execs the binary. The public edge therefore runs exactly as it did.
-#
-# HOME is stated because docker derives it from USER: under `USER 1001`, which has no passwd entry,
-# it was `/`; under root it would be /root, a directory uid 1001 cannot write.
-USER root
-ENV HOME=/
+# The edge never runs as root.
+USER 1001
 
 # The environment list is configuration: pass it as env (QITS_EDGE_ENVIRONMENTS=prod,dev and
 # QITS_EDGE_DEFAULT_ENVIRONMENT=prod) or mount an application.properties next to the binary. The
@@ -212,6 +136,5 @@ ENV HOME=/
 # this JDK property: quarkus.vertx.resolver.cache-negative-time-to-live is inert while
 # quarkus.vertx.use-async-dns stays false (the default), which sets vertx.disableDnsResolver=true
 # and puts every lookup through the JDK's blocking resolver. GraalVM native reads the property at
-# runtime, so the entrypoint is where it belongs. docker/entrypoint.sh passes both, verbatim, to
-# every edge.
+# runtime, so the entrypoint is where it belongs. docker/entrypoint.sh passes both, verbatim.
 ENTRYPOINT ["/work/entrypoint.sh"]

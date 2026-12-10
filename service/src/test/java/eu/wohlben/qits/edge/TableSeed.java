@@ -58,7 +58,7 @@ public class TableSeed {
 
   /** The edge's table name: what {@code edge} a table offered here must carry. */
   public String edge() {
-    return RouteTables.edgeOf(config.exposure());
+    return RouteTables.PUBLIC;
   }
 
   /**
@@ -159,7 +159,7 @@ public class TableSeed {
           entry.put("apiDocsPath", deployment.getString("apiDocsPath"));
         }
         applications.put(key, entry);
-      } else if (config.exposure().servesPlatformApps()) {
+      } else {
         withdrawn.put(
             key,
             new JsonObject()
@@ -211,7 +211,7 @@ public class TableSeed {
    */
   private boolean served(String exposure) {
     if (exposure == null || exposure.isBlank()) {
-      return config.exposure() == ExposureClass.PUBLIC;
+      return true;
     }
     String declared = exposure.strip().toLowerCase(Locale.ROOT);
     if (!List.of("public", "private", "both").contains(declared)) {

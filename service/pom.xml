@@ -78,10 +78,6 @@
              the edge's pact against qits-idp from them (ticket qits-1149). Moves like every
              internal pin, by a qits-maintenance bump; do not hand-edit it to chase a release. -->
         <qits.idp-golden-masters.version>2026.1208.153828</qits.idp-golden-masters.version>
-        <!-- qits-deployments' recorded answers, test scope: DeploymentsConsumerPactTest builds the
-             private edge's pact on GET /deployments/api/edge-routes/private from them (epic
-             qits-2174). Moves like every internal pin, by a qits-maintenance bump. -->
-        <qits.deployments-golden-masters.version>2026.1208.124713</qits.deployments-golden-masters.version>
         <!-- THE CONSUMER PACTS ConsumerPactVerificationTest verifies (ticket qits-1284): one
              frontend, qits-idp-frontend, through @qits/ui-components' main-navigation call (every
              other was retired with epic qits-3038), and qits-landing-app, each publishing
@@ -115,8 +111,6 @@
              GraalVM image is exactly where a lost reflection registration or a client built in a
              class initialiser hides. -->
         <skipITs>true</skipITs>
-        <!-- Declared so the go-check execution below can read it; -DskipTests still wins. -->
-        <skipTests>false</skipTests>
         <qits.maven.repository.url>https://registry.qits.wohlben.eu/artifacts/maven/maven</qits.maven.repository.url>
         <zonky.embedded-postgres.version>2.2.2</zonky.embedded-postgres.version>
         <zonky.postgres-binaries.version>18.6.0</zonky.postgres-binaries.version>
@@ -208,12 +202,6 @@
             <version>${qits.telemetry-core.version}</version>
         </dependency>
         <dependency>
-            <!-- WorkloadCertificate: the hetzner route to qits-egress' 8082 by certificate (qits-2760). -->
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-trust-core</artifactId>
-            <version>${qits.trust-core.version}</version>
-        </dependency>
-        <dependency>
             <!-- eu.wohlben.qits.id.Ids.newId(): the v7 id generator every minted id now uses
                  (qits-2910). One class, no transitive dependency of its own. -->
             <groupId>eu.wohlben.qits</groupId>
@@ -221,30 +209,11 @@
             <version>${qits.id-core.version}</version>
         </dependency>
         <dependency>
-            <!-- The private edge's tunnel DNS responder (TunnelDns, epic qits-1976): netty's DNS
-                 codec over UDP and TCP. Already on the classpath through Vert.x's resolver; stated
-                 because this code uses it directly. Version managed by the platform BOM. -->
-            <groupId>io.netty</groupId>
-            <artifactId>netty-codec-dns</artifactId>
-        </dependency>
-        <dependency>
             <!-- Durable live delivery plus the catch-up log reader. The edge is rebuilt or moved
                  independently of deployments, so its routing projection must recover missed events. -->
             <groupId>eu.wohlben.qits</groupId>
             <artifactId>qits-eventstream</artifactId>
             <version>${qits.eventstream.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>eu.wohlben</groupId>
-            <artifactId>qits-platform-edge-acme</artifactId>
-            <version>${project.version}</version>
-        </dependency>
-        <!-- Direct on purpose: Quarkus discovers named JCE providers from application
-             dependencies while augmenting the native image. acme4j also brings this transitively,
-             but that alone did not register BC in the production executable. -->
-        <dependency>
-            <groupId>org.bouncycastle</groupId>
-            <artifactId>bcprov-jdk18on</artifactId>
         </dependency>
         <dependency>
             <groupId>io.quarkus</groupId>
@@ -414,13 +383,6 @@
             <scope>test</scope>
         </dependency>
         <dependency>
-            <!-- Recordings a test reads, never code: the deployer's route table (qits-2174). -->
-            <groupId>eu.wohlben.qits</groupId>
-            <artifactId>qits-deployments-golden-masters</artifactId>
-            <version>${qits.deployments-golden-masters.version}</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
             <!-- ProviderStateCoverageTest (qits-1754): the platform's shared rules. -->
             <groupId>eu.wohlben.qits</groupId>
             <artifactId>qits-arch-rules</artifactId>
@@ -587,35 +549,6 @@
                         <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
                     </systemPropertyVariables>
                 </configuration>
-            </plugin>
-            <plugin>
-                <!-- The Go tests (epic qits-3101): docker/go-check.sh vets and tests the repository's
-                     Go modules (docker/edge-init, docker/sbom-merge) and writes
-                     .qits-reports/go-*.xml and go-cover-*.out for CI. Here because the java-service
-                     QA step runs this verify and has no Go step of its own. After failsafe's
-                     integration-test, so a failing IT does not hide the Go results. -DskipTests
-                     skips it, so the Dockerfile's package and the release's jar build do not run
-                     it. Without go on PATH it skips outside CI and fails in CI. -->
-                <groupId>org.codehaus.mojo</groupId>
-                <artifactId>exec-maven-plugin</artifactId>
-                <version>3.5.0</version>
-                <executions>
-                    <execution>
-                        <id>go-check</id>
-                        <phase>integration-test</phase>
-                        <goals>
-                            <goal>exec</goal>
-                        </goals>
-                        <configuration>
-                            <skip>${skipTests}</skip>
-                            <executable>sh</executable>
-                            <workingDirectory>${project.basedir}/..</workingDirectory>
-                            <arguments>
-                                <argument>docker/go-check.sh</argument>
-                            </arguments>
-                        </configuration>
-                    </execution>
-                </executions>
             </plugin>
             <plugin>
                 <!-- Same formatter as the rest of the platform (google-java-format, needs JDK 21+),

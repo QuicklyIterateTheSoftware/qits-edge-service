@@ -18,16 +18,12 @@ import java.net.InetAddress;
  * <p><b>{@code X-Forwarded-For} is what the client chose to send.</b> The edge sets it only when it
  * is absent ({@link EdgeHeaders}), so a direct client writes its own. Wherever a line prints it, it
  * is marked {@value #CLIENT_SUPPLIED}.
- *
- * <p>The private edge's tunnel peers are real and named ({@link PeerLog}), and qits-edge-private
- * logs each peer's internet endpoint when it changes ({@code PeerEndpoints}).
  */
 final class ClientAddress {
 
   /**
-   * Docker's default ingress network, the one the swarm routing mesh SNATs onto. A private or
-   * overlay edge never sees a peer here (its peers are on {@code qits-private} and the tunnel), and
-   * a direct client on loopback is not in it either.
+   * Docker's default ingress network, the one the swarm routing mesh SNATs onto. A direct client on
+   * loopback is not in it.
    */
   static final Cidr SWARM_INGRESS = Cidr.parse("10.0.0.0/24");
 

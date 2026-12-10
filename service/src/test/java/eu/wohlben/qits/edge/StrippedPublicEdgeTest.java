@@ -15,13 +15,12 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The stripped public edge (qits-3262): no {@link PlatformApps} label, no route table served or
- * accepted. Asserted without a boot, as {@link ExposureClassTest} is, because the suite runs the
- * serving public profile.
+ * accepted. Asserted without a boot, because the suite runs the serving public profile.
  */
 class StrippedPublicEdgeTest {
 
   /** An edge config answering only the two keys the strip reads, and nothing else. */
-  private static EdgeConfig config(ExposureClass exposure, boolean serving) {
+  private static EdgeConfig config(boolean serving) {
     EdgeConfig.PublicEdge publicEdge = () -> serving;
     return (EdgeConfig)
         Proxy.newProxyInstance(
@@ -29,31 +28,25 @@ class StrippedPublicEdgeTest {
             new Class<?>[] {EdgeConfig.class},
             (proxy, method, args) ->
                 switch (method.getName()) {
-                  case "exposure" -> exposure;
                   case "publicEdge" -> publicEdge;
                   default -> throw new UnsupportedOperationException(method.getName());
                 });
   }
 
   @Test
-  void onlyAPublicEdgeThatIsNotServingIsStripped() {
-    assertTrue(RouteTables.stripped(config(ExposureClass.PUBLIC, false)));
-    assertFalse(RouteTables.stripped(config(ExposureClass.PUBLIC, true)), "the seed edge");
-    assertFalse(RouteTables.stripped(config(ExposureClass.PRIVATE, false)), "a variant");
+  void anEdgeThatIsNotServingIsStripped() {
+    assertTrue(RouteTables.stripped(config(false)));
+    assertFalse(RouteTables.stripped(config(true)));
   }
 
   @Test
   void theStrippedEdgeAnswersNoPlatformLabel() {
-    assertTrue(EdgeRouter.platformLabels(ExposureClass.PUBLIC, false).isEmpty());
-    assertEquals(PlatformApps.labels(), EdgeRouter.platformLabels(ExposureClass.PUBLIC, true));
-    assertTrue(EdgeRouter.platformLabels(ExposureClass.PRIVATE, true).isEmpty());
+    assertTrue(EdgeRouter.platformLabels(false).isEmpty());
+    assertEquals(PlatformApps.labels(), EdgeRouter.platformLabels(true));
 
     HostEnvironments names =
         HostEnvironments.of(
-            List.of("prod"),
-            "prod",
-            EdgeRouter.platformLabels(ExposureClass.PUBLIC, false),
-            "wohlben.eu");
+            List.of("prod"), "prod", EdgeRouter.platformLabels(false), "wohlben.eu");
     for (String label : PlatformApps.labels()) {
       String host = label + ".qits.wohlben.eu";
       HostEnvironments.Route named = names.route(host, Map.of("qits", false));
@@ -64,11 +57,10 @@ class StrippedPublicEdgeTest {
 
   @Test
   void theStrippedEdgeServesNoTableAndAcceptsNone() {
-    EdgeConfig stripped = config(ExposureClass.PUBLIC, false);
+    EdgeConfig stripped = config(false);
     RouteTables tables = new RouteTables();
     tables.config = stripped;
     tables.routes = new EdgeRoutes();
-    tables.routes.config = stripped;
     // No data source: neither call may touch the database.
     tables.load();
     assertNull(tables.routes.version(), "nothing served, not even a stored table");

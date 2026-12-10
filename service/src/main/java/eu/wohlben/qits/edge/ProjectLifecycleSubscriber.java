@@ -71,13 +71,11 @@ public class ProjectLifecycleSubscriber implements QitsDurableEventListener {
   }
 
   @Inject EdgeProjects projects;
-  @Inject EdgeCertificateManager certificates;
 
   ProjectLifecycleSubscriber() {}
 
-  ProjectLifecycleSubscriber(EdgeProjects projects, EdgeCertificateManager certificates) {
+  ProjectLifecycleSubscriber(EdgeProjects projects) {
     this.projects = projects;
-    this.certificates = certificates;
   }
 
   @Override
@@ -130,10 +128,10 @@ public class ProjectLifecycleSubscriber implements QitsDurableEventListener {
               frame.occurredAt());
     } catch (IllegalArgumentException poison) {
       // Settled rather than thrown: a throw pins this consumer's watermark, and a frame refused
-      // for its own content is refused identically on every later catch-up — so the certificate
+      // for its own content is refused identically on every later catch-up — so the projection
       // would stop learning about every project published after it, forever.
       LOG.warnf(
-          "%s %s carries an unusable project: %s; it is settled without changing the SAN set",
+          "%s %s carries an unusable project: %s; it is settled without changing the slug set",
           frame.name(), frame.id(), poison.getMessage());
       return;
     }
@@ -146,13 +144,8 @@ public class ProjectLifecycleSubscriber implements QitsDurableEventListener {
       return;
     }
     LOG.infof(
-        "%s the project slug `%s` from %s %s; %d slug(s) are now on the certificate",
+        "%s the project slug `%s` from %s %s; %d slug(s) are now served",
         present ? "added" : "retired", slug, frame.name(), frame.id(), projects.slugs().size());
-    if (present) {
-      // Only a GROWN set: the certificate is short a name it has to answer on, and nothing else
-      // this listener sees is. A flag-only change never reaches here, by way of `changed`.
-      certificates.requestReconcile();
-    }
   }
 
   /**
@@ -161,9 +154,8 @@ public class ProjectLifecycleSubscriber implements QitsDurableEventListener {
    * <p>Three ways to be unusable and one answer to all of them, because they share a property: they
    * are permanent. A payload that will not parse, a payload with no slug and a slug that is not a
    * DNS label are exactly as bad on the next catch-up as on this one, so each is WARNed and settled
-   * — never thrown, which would pin this consumer's watermark on a frame that can never pass. What
-   * is never allowed is for such a slug to reach {@code CertificateNames}, where one bad name
-   * refuses the order for every good project too.
+   * — never thrown, which would pin this consumer's watermark on a frame that can never pass. A
+   * slug that is no DNS label never reaches the projection.
    */
   private static ProjectLifecyclePayload decode(EventFrame frame) {
     ProjectLifecyclePayload payload;
@@ -181,8 +173,7 @@ public class ProjectLifecycleSubscriber implements QitsDurableEventListener {
     }
     if (!HostEnvironments.isLabel(payload.slug().strip().toLowerCase(Locale.ROOT))) {
       LOG.warnf(
-          "%s %s carries `%s`, which cannot be a DNS label and so cannot be a certificate name; it"
-              + " is settled unhandled",
+          "%s %s carries `%s`, which cannot be a DNS label; it" + " is settled unhandled",
           frame.name(), frame.id(), payload.slug());
       return null;
     }

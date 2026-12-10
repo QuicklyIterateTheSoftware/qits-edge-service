@@ -18,13 +18,8 @@ class RouteTablesTest {
 
   private static final List<String> ENVIRONMENTS = List.of("prod", "dev");
 
-  private static String problem(JsonObject table, ExposureClass exposure) {
-    return RouteTables.problem(
-        table, RouteTables.edgeOf(exposure), ENVIRONMENTS, exposure, Map.of());
-  }
-
   private static String problem(JsonObject table) {
-    return problem(table, ExposureClass.PUBLIC);
+    return RouteTables.problem(table, RouteTables.PUBLIC, ENVIRONMENTS, Map.of());
   }
 
   private static JsonObject table() {
@@ -65,7 +60,7 @@ class RouteTablesTest {
 
   @Test
   void theTableMustBeForThisEdge() {
-    refused(problem(table(), ExposureClass.PRIVATE), "is for the `public` edge");
+    refused(problem(table().put("edge", "private")), "is for the `private` edge");
   }
 
   @Test
@@ -99,10 +94,6 @@ class RouteTablesTest {
                       .put("upstreamHost", "dev-qits-artifacts")
                       .put("upstreamPort", 8080);
                 })));
-    // A private edge serves no platform label, so there it is an ordinary name.
-    JsonObject privateTable = changed(app -> app.put("browserHost", "registry"));
-    privateTable.put("edge", "private");
-    assertNull(problem(privateTable, ExposureClass.PRIVATE));
   }
 
   @Test

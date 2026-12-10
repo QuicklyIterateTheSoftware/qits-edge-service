@@ -12,7 +12,6 @@ import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpHeaders;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServerRequest;
-import io.vertx.core.http.HttpVersion;
 import io.vertx.core.http.RequestOptions;
 import io.vertx.core.net.HostAndPort;
 import io.vertx.core.net.SocketAddress;
@@ -30,7 +29,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.BiFunction;
-import java.util.function.Function;
 import java.util.function.Predicate;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -325,7 +323,7 @@ public class EdgeRouter {
         HostEnvironments.of(
             config.environments(),
             config.defaultEnvironment(),
-            platformLabels(config.exposure(), !RouteTables.stripped(config)),
+            platformLabels(!RouteTables.stripped(config)),
             domain(config.domain()));
     ordinary = pool(UpstreamPools.ORDINARY);
     stream = pool(UpstreamPools.STREAM);
@@ -516,23 +514,11 @@ public class EdgeRouter {
   }
 
   /**
-   * The app labels this edge answers from code: {@link PlatformApps}' on a public edge, none on a
-   * private one (epic qits-1976). With none, {@code registry.qits.<domain>} reads as an unknown app
-   * like any other name, reaches only what the projection holds for it, and {@link
-   * #servedBeforeCatchUp} — which asks the reading — never holds: the private edge dials
-   * qits-events and idp on their internal aliases and has no catch-up that waits for itself.
+   * The app labels this edge answers from code: {@link PlatformApps}', and none at all on the
+   * stripped public edge (qits-3262, {@code serving} false), where nothing is routed.
    */
-  static Set<String> platformLabels(ExposureClass exposure) {
-    return platformLabels(exposure, true);
-  }
-
-  /**
-   * As {@link #platformLabels(ExposureClass)}, and none at all on the stripped public edge
-   * (qits-3262, {@code serving} false): there every name is the unknown name it is on the private
-   * edge, and with no table either, nothing is routed.
-   */
-  static Set<String> platformLabels(ExposureClass exposure, boolean serving) {
-    return serving && exposure.servesPlatformApps() ? PlatformApps.labels() : Set.of();
+  static Set<String> platformLabels(boolean serving) {
+    return serving ? PlatformApps.labels() : Set.of();
   }
 
   /** Where an unmatched Host name goes. */
@@ -661,13 +647,6 @@ public class EdgeRouter {
       unreadable(request, named);
       return;
     }
-    if (ready
-        && platformLabelWithdrawnToPrivateEdge(named, config.exposure(), routes::withdrawnHosts)) {
-      // A platform label the deployer has moved to the private edge (qits-2747, qits-2829): the
-      // code label stops at the table's word, so the name is misdirected like any private app's.
-      misdirected(rc, named);
-      return;
-    }
     // Before a table is loaded a platform label is answered from code alone, as if nothing had
     // been published (qits-1403). Every other name is joined on the served table.
     Target target = ready ? target(named) : new Target(named, null);
@@ -675,12 +654,6 @@ public class EdgeRouter {
       // NOT a fall-through to the gateway. The name is app-shaped, so it was aimed at a service —
       // and no configuration and no deployment claims it. Answering here is the whole point: a
       // mistyped registry vhost must fail, not quietly reach an unauthenticated route.
-      if (withdrawnToPrivateEdge(named, config.exposure(), routes::withdrawnHosts)) {
-        // ...unless the name is a private deployment's, which this edge stores as a withdrawal: the
-        // caller's resolver sent it to the wrong edge, and the name does exist (qits-2223).
-        misdirected(rc, named);
-        return;
-      }
       unknownApp(request, named);
       return;
     }
@@ -909,73 +882,6 @@ public class EdgeRouter {
     // environment's name. That join existed because a slug and a published name used to be the same
     // single label in front of an environment, which the project tier retired.
     return new Target(named, null);
-  }
-
-  /**
-   * What the tunnel DNS responder ({@code eu.wohlben.qits.edge.dns.TunnelDns}) needs to know about
-   * a name: whether a request to it would be routed to a snapshot this edge holds, or whether that
-   * cannot be said yet.
-   */
-  public enum Reach {
-
-    /**
-     * No route table is served yet, or the name carries a project label the project log has not
-     * been read through. The router answers each of these 503. Nothing may be concluded about the
-     * name.
-     */
-    CATCHING_UP,
-
-    /** A request to the name is routed to a published service this edge holds a snapshot of. */
-    SNAPSHOT,
-
-    /** Anything else: a door, an unknown label, a name nothing here publishes. */
-    ELSEWHERE
-  }
-
-  /** Whether {@link #reach} can answer at all: the router is built and a route table served. */
-  public boolean ready() {
-    return hostEnvironments != null && routes.ready();
-  }
-
-  /**
-   * {@link Reach} for one name, read exactly as a request with that Host would be: the same {@link
-   * HostEnvironments#route} reading against the same project and landing sets, then {@link
-   * #routesToSnapshot}.
-   */
-  public Reach reach(String host) {
-    HostEnvironments names = hostEnvironments;
-    if (names == null || !routes.ready()) {
-      return Reach.CATCHING_UP;
-    }
-    HostEnvironments.Route named =
-        names.route(host, projects.projects(), routes.landingEnvironments());
-    if (named.reading() == HostEnvironments.Reading.UNKNOWN_PROJECT
-        && !projectSans.authoritative()) {
-      return Reach.CATCHING_UP;
-    }
-    if (routesToSnapshot(named, routes::serviceHost)) {
-      return Reach.SNAPSHOT;
-    }
-    return Reach.ELSEWHERE;
-  }
-
-  /**
-   * Whether this reading is routed to a service a deployment published — the join {@link
-   * #target(HostEnvironments.Route)} makes for a request, and a published host behind it. A
-   * platform label nothing published is a service the router reaches from code, not a snapshot, so
-   * it is not one here. Static so it is asserted without a boot.
-   *
-   * @param published environment and label to the service publishing that name — {@link
-   *     EdgeRoutes#serviceHost}
-   */
-  static boolean routesToSnapshot(
-      HostEnvironments.Route named, BiFunction<String, String, EdgeRoutes.ServiceHost> published) {
-    if (named.reading() != HostEnvironments.Reading.APP
-        && named.reading() != HostEnvironments.Reading.UNKNOWN_APP) {
-      return false;
-    }
-    Target target = target(named, published);
-    return target != null && target.host() != null;
   }
 
   /**
@@ -1515,13 +1421,7 @@ public class EdgeRouter {
     if (atDefault != null) {
       return atDefault;
     }
-    // The private edge routes no public deployment, so idp's route is not in its table. idp is a
-    // platform app at a fixed label, so its host is still known. Without this the private edge
-    // sends the browser to the login page on its own door, which it also refuses: a loop.
-    return config.exposure() == ExposureClass.PRIVATE
-            && PlatformApps.owns(PlatformApps.IDP, sessions.loginPath())
-        ? authorityOf(request).hostOrigin(PlatformApps.IDP)
-        : null;
+    return null;
   }
 
   /** One environment's answer: who owns the login path there, and the name they publish. */
@@ -1679,172 +1579,6 @@ public class EdgeRouter {
    */
   String environment(HttpServerRequest request) {
     return hostEnvironments.route(authority(request), projects.projects()).environment();
-  }
-
-  /**
-   * Whether a name nobody here routes is one a <b>private</b> deployment declared, which this edge
-   * holds as a withdrawal ({@link EdgeRoutes#withdrawnHosts}) — so the request reached the public
-   * edge when it belonged on the private one (qits-2223).
-   *
-   * <p><b>How a request gets here.</b> A workspace resolves with the private edge's tunnel DNS at
-   * {@code 100.96.0.1} first and the host resolver second. While the private edge is down or still
-   * catching up, a lookup of {@code mcp.qits.<domain>} falls through to the public resolver, which
-   * answers the public edge's address — and the public edge, which never routes a withdrawn host,
-   * used to answer {@link #unknownApp}'s 404: a wrong answer, because the name exists on the other
-   * edge, and a terminal one, because a 404 tells a client there is nothing to retry. {@code 421
-   * Misdirected Request} (RFC 9110 §15.5.20) says exactly what happened — this server is not the
-   * one for that authority, another connection may succeed — see {@link #misdirected}. Since
-   * qits-2273 the public zone answers such a name with the tunnel address too (qits-dns writes it
-   * since qits-3256), so what still lands here is a resolver's cached or filtered answer.
-   *
-   * <p><b>Only on a {@link ExposureClass#PUBLIC} edge</b>, the one class whose withdrawals are
-   * private deployments'; {@code NavigationRoute} reads them on that class alone for the same
-   * reason. A private edge withdraws {@code public} deployments, and a public name that reaches it
-   * is a resolver answering the tunnel address for a name the private edge does not route — not
-   * this case — and its table withdraws nothing anyway. And only a withdrawal whose declared
-   * exposure is {@code private}: a name nobody publishes or withdraws keeps its 404 exactly as
-   * before. Static so it is asserted without a boot — see {@code EdgeRouterNamesTest}.
-   *
-   * @param withdrawn environment to its withdrawals by application — {@link
-   *     EdgeRoutes#withdrawnHosts}
-   */
-  /**
-   * Whether {@code named} is a {@link PlatformApps} label that the loaded table withdraws from this
-   * public edge as {@code private} (qits-2747, qits-2829).
-   *
-   * <p><b>A code label follows the deployer's exposure.</b> {@code registry} and {@code idp} are
-   * served from code so a public edge with no table yet still answers them: the bootstrap's seed
-   * edge pushes and pulls every seed image through {@code registry.qits.<domain>} before the
-   * deployer has published anything. Once a table says the application is private, though, the
-   * public edge would dial an alias that no longer resolves on qits-net. So the table's withdrawal
-   * wins, and the name is the {@code 421} every private app's name is. The public zone (qits-dns)
-   * already gives a private withdrawal the tunnel address over the label's public CNAME.
-   */
-  static boolean platformLabelWithdrawnToPrivateEdge(
-      HostEnvironments.Route named,
-      ExposureClass exposure,
-      Function<String, Map<String, EdgeRoutes.Withdrawn>> withdrawn) {
-    if (exposure != ExposureClass.PUBLIC || !named.toApp() || !PlatformApps.contains(named.app())) {
-      return false;
-    }
-    return privatelyWithdrawn(named.environment(), named.app(), withdrawn);
-  }
-
-  static boolean withdrawnToPrivateEdge(
-      HostEnvironments.Route named,
-      ExposureClass exposure,
-      Function<String, Map<String, EdgeRoutes.Withdrawn>> withdrawn) {
-    if (exposure != ExposureClass.PUBLIC || named.unknownApp() == null) {
-      return false;
-    }
-    return privatelyWithdrawn(named.environment(), named.unknownApp(), withdrawn);
-  }
-
-  /** Whether {@code environment}'s withdrawals name {@code label} as a private host. */
-  private static boolean privatelyWithdrawn(
-      String environment,
-      String label,
-      Function<String, Map<String, EdgeRoutes.Withdrawn>> withdrawn) {
-    Map<String, EdgeRoutes.Withdrawn> absent = withdrawn.apply(environment);
-    if (absent == null) {
-      return false;
-    }
-    for (EdgeRoutes.Withdrawn entry : absent.values()) {
-      if (entry != null
-          && entry.host() != null
-          && entry.host().equalsIgnoreCase(label)
-          && "private".equals(entry.exposure())) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /**
-   * The answer to {@link #withdrawnToPrivateEdge}: {@code 421}, no {@code Retry-After}, and on
-   * HTTP/1.x the connection closed behind it (qits-2223).
-   *
-   * <p><b>Closed, because the connection is the mistake.</b> A keep-alive client would send its
-   * next request down the same socket to the same wrong edge, however its resolver answers by then;
-   * dropped, it has to dial again and so to resolve again, which is when the tunnel DNS can answer
-   * the private address. Vert.x keeps an HTTP/1.1 connection open whatever header the response
-   * carries — its keep-alive is decided from the request alone — so {@code Connection: close} only
-   * tells the client, and the close after the write is what makes it true.
-   *
-   * <p><b>HTTP/2 gets the status, then a graceful shutdown.</b> A connection-specific header is
-   * malformed there (RFC 9113 §8.2.2), and the connection carries the client's other streams,
-   * possibly to names this edge does serve, so it is not torn down. {@link MisdirectedConnections}
-   * sends it {@code GOAWAY} once the 421 is out and closes it when its open streams end, as it does
-   * after every 421 (qits-2794): a pooled client never reconnected otherwise.
-   *
-   * <p><b>The principal first.</b> The 421 is logged with whoever the caller is (qits-2795), so a
-   * credential is put to the gate's own check before the answer is written; the result goes to the
-   * log line and nowhere else. A credential the check refuses, or cannot make, is {@code
-   * unverified}, and no claim of it is read.
-   */
-  private void misdirected(RoutingContext rc, HostEnvironments.Route named) {
-    HttpServerRequest request = rc.request();
-    Future<String> principal;
-    if (!EdgeAuth.carriesCredential(request)) {
-      principal = Future.succeededFuture("none");
-    } else {
-      try {
-        principal =
-            auth.checkCredential(request)
-                .map(
-                    problem ->
-                        problem == null
-                            ? MisdirectedConnections.principal(
-                                request.getHeader(HttpHeaders.AUTHORIZATION))
-                            : "unverified");
-      } catch (RuntimeException failure) {
-        principal = Future.succeededFuture("unverified");
-      }
-    }
-    principal.onComplete(
-        resolved -> {
-          rc.put(
-              MisdirectedConnections.PRINCIPAL,
-              resolved.succeeded() ? resolved.result() : "unverified");
-          writeMisdirected(request, named);
-        });
-  }
-
-  private void writeMisdirected(HttpServerRequest request, HostEnvironments.Route named) {
-    boolean http1 =
-        request.version() == HttpVersion.HTTP_1_1 || request.version() == HttpVersion.HTTP_1_0;
-    var response =
-        request
-            .response()
-            .setStatusCode(421)
-            .putHeader(HttpHeaders.CONTENT_TYPE, "text/plain; charset=utf-8");
-    if (http1) {
-      response.putHeader(HttpHeaders.CONNECTION, HttpHeaders.CLOSE);
-    }
-    response
-        .end(misdirectedBody(named))
-        .onComplete(
-            written -> {
-              if (http1) {
-                request.connection().close();
-              }
-            });
-  }
-
-  /**
-   * What a private deployment's name is told on the public edge, with the label laundered exactly
-   * as {@link #unknownAppBody} does — it is the first label of a {@code Host} header.
-   */
-  static String misdirectedBody(HostEnvironments.Route named) {
-    String label = named.unknownApp() != null ? named.unknownApp() : named.app();
-    return (label != null && HostEnvironments.isLabel(label)
-            ? "`" + label + "`"
-            : "That first label")
-        + " is served only by the private edge, which is reached through the WireGuard tunnel"
-        + " (network access). The public zone and the tunnel DNS at 100.96.0.1 both answer this"
-        + " name with the tunnel address, so this request reached the public edge on an old or"
-        + " filtered answer (a cache, or a router's DNS-rebind protection): retry once the"
-        + " resolver answers the tunnel address.\n";
   }
 
   private void unknownApp(HttpServerRequest request, HostEnvironments.Route route) {
